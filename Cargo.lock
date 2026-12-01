@@ -1873,9 +1873,9 @@ dependencies = [
 
 [[package]]
 name = "rmodbus"
-version = "0.12.2"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae086fe401655097112f1bd988012c0334d19b0c495128b256f1506873c6ba8f"
+checksum = "1ed75d99461f3f709bf27c303beb97a09a2901fb60fdcad745afc91d7f80ce0b"
 dependencies = [
  "ieee754",
 ]
