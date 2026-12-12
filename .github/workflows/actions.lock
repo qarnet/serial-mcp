@@ -9,7 +9,6 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'determinatesystems/nix-installer-action@v23'
         - 'dtolnay/rust-toolchain@v1'
-        - 'nix-community/cache-nix-action@v7.0.2'
         - 'swatinem/rust-cache@master'
     '.github/workflows/hardening.yml':
         - 'actions/checkout@v7.0.1'
@@ -62,11 +61,6 @@ dependencies:
         commit: 'sha1-683b588c487a69d01f6c6ddf40f036ff682cc2c8'
         owner_id: 1940490
         repo_id: 260749683
-    'nix-community/cache-nix-action@v7.0.2':
-        ref: 'v7.0.2'
-        commit: 'sha1-7df957e333c1e5da7721f60227dbba6d06080569'
-        owner_id: 33221035
-        repo_id: 660071037
     'swatinem/rust-cache@master':
         ref: 'master'
         commit: 'sha1-eedcf2fb1c22f010a0eb66b92f378c110977f266'
