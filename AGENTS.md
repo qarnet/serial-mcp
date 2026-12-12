@@ -224,17 +224,11 @@ bounded; a hung or slow run must fail the job, not idle.
   `cargo install cargo-mutants --locked --version 27.1.0`. Focused scope only:
   `--file src/checksums.rs` and `--file 'src/framing/parsers/**'` (quote the
   glob), with `--cargo-arg=--locked`, `--timeout 120`, `--jobs 4`, `-- --lib`.
-  `--jobs 4` is REQUIRED: cargo-mutants' default is one job at a time, and
-  the old `--jobs 2` made the 1500s cap unreachable (81 mutants × ~90s / 2
-  jobs ≈ 61 min) so the run died with exit 124. The step also sets
-  `CARGO_INCREMENTAL: "1"` to override the dtolnay action's global
-  `CARGO_INCREMENTAL=0` — cargo-mutants reuses one scratch tree across all
-  mutants specifically to benefit from incremental builds, and without it
-  every mutant is a full ~50s rebuild (66 mutants never finished in 2400s).
-  Baseline stays enabled. Whole command wrapped in GNU `timeout 2400`, job
-  `timeout-minutes: 45`. Missed/time-out mutants fail the job — exit status
-  is never suppressed. On failure upload `mutants.out/` (same warn/no-mask
-  rule).
+  Run both `--shard 0/2` and `--shard 1/2` with identical filters and
+  `fail-fast: false`. Each runner requires four workers, `CARGO_INCREMENTAL=1`,
+  and the baseline check. Keep GNU `timeout 2400` and the 45-minute job
+  limit per shard. Missed mutants and timeouts fail the job. Each failed
+  shard uploads `mutants.out/` under its own artifact name.
 - These jobs are NOT a PR-required gate.
 - Windows serial E2E is **deferred**: no privileged virtual-port driver
   installation on GitHub-hosted runners (com0com-style drivers are
@@ -445,8 +439,8 @@ only the implementation invariants an agent must not break.
   policy row receives `ttlMs: 0` / `cacheScope: "private"` on every cacheable
   family: `tools/list`, `resources/list`, `resources/templates/list`,
   `resources/read` complete results for every URI kind, and `prompts/list`.
-  Legacy `2025-11-25` peers see NEITHER field — rmcp strips `resultType` for
-  legacy but does NOT strip cache fields, so the server omits them itself.
+  The server omits both fields for legacy `2025-11-25` peers independently
+  of any filtering by rmcp.
   The gate is one pure helper `cache_fields_for(Option<ProtocolVersion>)` in
   `src/mcp_protocol.rs` (exact policy-row match — never a `2026-07-28+`
   date/range rule); a second helper `read_result_with_cache_fields` in

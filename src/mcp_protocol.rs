@@ -20,9 +20,8 @@ pub(crate) enum ProtocolLifecycle {
 /// SEP-2549 cache-field policy for a protocol version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CachePolicy {
-    /// No `ttlMs`/`cacheScope` fields. Legacy peers must never see them. rmcp
-    /// strips `resultType` for legacy but does not strip cache fields, so the
-    /// server omits them itself.
+    /// Omit `ttlMs` and `cacheScope` at the source so legacy behavior stays
+    /// independent of the SDK's response filtering.
     Omit,
     /// `ttlMs: 0` / `cacheScope: "private"` on every cacheable family.
     ImmediatePrivate,
