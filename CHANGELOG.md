@@ -65,7 +65,7 @@
   update actions, and replace the retired macOS 14 runner with macOS 15.
 - Isolate nightly fuzz tooling and split scheduled mutation tests across two
   runners to keep the full test set within the existing time limit.
-- Key the CI store cache by Nix version to avoid restoring incompatible databases.
+- Run the full Nix flake check without restoring an incompatible store database.
 - Reorganize documentation and product planning, document shared server
   orchestration, and index the Actions maintenance and unsafe-code references.
 
