@@ -79,9 +79,15 @@ jobs:
           retention-days: 7
 
   mutate:
-    name: mutation (checksums + parsers)
+    name: mutation (checksums + parsers, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # One runner can hit the 40-minute limit during repeated rebuilds.
+    # Keep the same filters and run the baseline on both shards.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -104,20 +110,9 @@ jobs:
         run: cargo install cargo-mutants --locked --version 27.1.0
 
       - name: Mutate checksums + parsers
-        # Focused scope only: src/checksums.rs and src/framing/parsers/**.
-        # Baseline enabled; 120s per-mutant timeout; 4 parallel jobs (the
-        # cargo-mutants default is ONE job at a time — the old --jobs 2 made
-        # the 1500s cap unreachable: 81 mutants × ~90s build each / 2 jobs ≈
-        # 61 min; dropping the flag entirely made it serial and even slower).
-        # CARGO_INCREMENTAL=1 overrides the dtolnay action's global
-        # CARGO_INCREMENTAL=0: cargo-mutants reuses one scratch tree across
-        # all mutants specifically to benefit from incremental builds, and
-        # without it every mutant is a full ~50s rebuild (66 mutants never
-        # finished in 2400s).
-        # GNU timeout 2400s as the outer hard cap. Missed or timed-out
-        # mutants fail the job — exit status is NOT suppressed.
         run: |
           timeout 2400 cargo mutants \
+            --shard "${{ matrix.shard }}/2" \
             --file src/checksums.rs \
             --file 'src/framing/parsers/**' \
             --cargo-arg=--locked \
@@ -125,13 +120,14 @@ jobs:
             --jobs 4 \
             -- --lib
         env:
+          # Override the toolchain default so each worker can reuse builds.
           CARGO_INCREMENTAL: "1"
 
       - name: Upload mutants.out
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           # May not exist if the run failed before producing output; warn but
           # never mask the original failing step's exit status.

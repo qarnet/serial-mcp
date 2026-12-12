@@ -253,9 +253,7 @@ async fn typed_2025_11_25_capabilities_keep_subscription_disabled() {
 // SEP-2549 cache fields follow the exact protocol version. For `2026-07-28`,
 // every cacheable list or resource-read family carries
 // `ttlMs: 0` and `cacheScope: "private"`. Legacy `2025-11-25` peers omit both
-// fields. rmcp strips `resultType` for legacy peers but does not strip cache
-// fields, so the server omits them itself. Tool calls, prompts/get, and
-// completion have no applicable cache fields.
+// fields. Tool calls, prompts/get, and completion have no applicable cache fields.
 
 /// Asserts that a typed `2026-07-28` list or read result carries SEP-2549
 /// cache fields.
