@@ -36,8 +36,9 @@
 
 ### Security
 
-- Patch rustls to 0.23.46 and MCP validation-tool dependencies for security
-  advisories, retaining exact Inspector, conformance, and historical-client pins.
+- Patch rustls to 0.23.46 and update MCP validation dependencies, including
+  cross-spawn 7.1.2 and ws 8.23.2. Keep the Inspector, conformance, and
+  historical-client pins unchanged.
 - Restrict release Cargo caching to trusted release builds so manual dry runs
   cannot write to the release cache.
 
@@ -54,16 +55,17 @@
 
 ### Maintenance
 
-- Update runtime and validation dependencies, including rmcp 3.9.0, Tokio
-  1.54.1, jsonschema 0.61.1, and proptest-derive 0.9.0.
+- Update runtime and validation dependencies, including rmcp 3.12.0, Tokio
+  1.54.1, jsonschema 0.65.0, nix 0.32.0, and rmodbus 0.13.0.
 - Replace the native_sim/NCS test stack with Rust PTY fixtures on Linux and
   controlled serial backends across all supported platforms.
 - Migrate PTY fixture registration to Tokio's explicit I/O safety API with a
   documented ownership rationale and shutdown/cancellation coverage.
 - Lock GitHub Actions dependencies in a generated, verified workflow lockfile,
   update actions, and replace the retired macOS 14 runner with macOS 15.
-- Repair scheduled fuzz and mutation jobs with isolated nightly tooling,
-  bounded execution, and incremental parallel mutation builds.
+- Isolate nightly fuzz tooling and split scheduled mutation tests across two
+  runners to keep the full test set within the existing time limit.
+- Key the CI store cache by Nix version to avoid restoring incompatible databases.
 - Reorganize documentation and product planning, document shared server
   orchestration, and index the Actions maintenance and unsafe-code references.
 
