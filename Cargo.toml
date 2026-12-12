@@ -56,16 +56,16 @@ proptest = "1.6"
 proptest-derive = "0.9"
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.65", default-features = false }
 reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"], default-features = false }
 mutants = "0.0.4"
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.31", features = ["term", "fs"] }
+nix = { version = "0.32", features = ["term", "fs"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 cobs = "=0.5.1"
-rmodbus = "=0.12.2"
+rmodbus = "=0.13.0"
 slip-codec = "=0.4.0"
 
 [lints.rust]
