@@ -1,3 +1,12 @@
+## Server orchestration workflow
+
+On the shared Orca server, read `~/AGENTS.md` for the server workflow.
+The project agent is the executor by default; the home-folder agent is the main orchestrator.
+Use this project's Backlog.md workflow, report genuine blockers and completion
+back to the assigning orchestrator, and respond to review feedback. Preserve the
+repository-specific instructions and acceptance gates below. Explicit user or
+live Orca assignments take precedence over the default role.
+
 # AGENTS.md — serial-mcp
 
 ## Fast truth
@@ -93,6 +102,7 @@ python3 -m unittest discover -s scripts/tests -v
 - `from` parameter on `read` uses the `ReadFrom` enum: `{"type":"cursor"}` (default, shared read cursor), `{"type":"now"}` (live edge), `{"type":"buffer_start"}` (oldest retained byte), or `{"type":"offset","offset":N}` (absolute). Replayed history flows through the same framing/match pipeline as live data. `read`'s `from` parameter resolves the start position and writes the shared cursor BEFORE reading (atomic seek+read).
 - `read` hard-fails framing construction errors (`FrameDecoder::new`).
 - Production code convention here: no `unwrap`/`expect`, no `println!`, no committed `todo!()` / `unimplemented!()`.
+- Explicit unsafe Rust requires an adjacent `SAFETY` comment and a linked rationale covering scope, alternatives, safety invariants, risks, verification limits, and review triggers. The test-only PTY registration rationale is `docs/reference/unsafe-code.md`; it does not authorize other unsafe sites.
 - `.lock().expect("X mutex poisoned")` for std Mutex; `unwrap` in tests.
 
 ## Frame pipeline (TX + RX framing, parsers, presets, profile defaults)
@@ -190,7 +200,7 @@ python3 -m unittest discover -s scripts/tests -v
 - The reusable release workflow derives `v<version>` from `Cargo.toml` and exposes it as the `workflow_call` `version` output. If that version already has a **published** GitHub release, the run skips entirely (a leftover draft from a failed run is retryable, not skipped). It creates a draft release, builds the four platform binaries, attaches them to the draft, then seals it (publishing is what creates the tag under immutable releases), and publishes the crate — an already-published crates.io version is a no-op skip.
 - Bumping package version has release consequences.
 - Release artifacts are built for: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`.
-- `server.json` is a registry template: it carries name/description/version only. The `packages` array (release-asset URLs + `fileSha256`) is generated at publish time by `scripts/build_registry_manifest.py` from gh-downloaded release assets — never commit one. Version bump = `Cargo.toml` + the single top-level `server.json` version.
+- `server.json` is a metadata-only registry template. `scripts/build_registry_manifest.py` generates `packages` (release-asset URLs and `fileSha256`) from downloaded release assets at publish time. Never commit that array. Keep the `Cargo.toml` version, root package entry in `Cargo.lock` and top-level `server.json` version in sync.
 - **Registry publication** (`publish-mcp-registry.yml`): reusable `workflow_call` with required `ref` + strict `version` inputs. It checks out the current trusted `ref` (fetch-depth 0), validates `version` before any tag/path use, reads the historical template ONLY as data via `git show v<version>:server.json`, verifies the published GitHub release exists, keeps the exact registry-version idempotency gate, downloads the four assets fail-closed with `gh release download`, fetches release asset metadata (size + sha256 digest), builds the manifest with the offline builder (fails before output commit on version/template/metadata/size/digest problems; atomic write), validates the schema via the independent `nix shell .#jsonschema-cli` package (never `nix develop` — it would build serial-mcp), and publishes with mcp-publisher OIDC. `publish-mcp-registry-backfill.yml` (`workflow_dispatch` with a strict version input, `contents: read` + `id-token: write`, no secrets) calls the same publisher with `ref: ${{ github.sha }}` to publish already-released versions (e.g. 0.9.0/0.9.1) without checking out historical code.
 - **Failure notification**: `ci.yml` `notify-release-failure` job runs `if: always() && trusted main push && (release failed || registry failed)` with `issues: write` only and no checkout; it creates or comments on one `[automation] Release pipeline failed` issue with the run URL/SHA and per-job results (values passed via env, never interpolated into shell source).
 - **Builder tests**: `scripts/tests/test_build_registry_manifest.py` (standard-library unittest, offline/deterministic) covers the happy path and every failure class (invalid version, template mismatch/packages, tag mismatch, missing/duplicate/unexpected metadata, missing/empty/non-regular files, size mismatch, digest missing/bad/mismatched, HTTP-error analogue via zero-byte asset, fixed package order). Run through the `registry-manifest-builder-tests` Nix flake check only.
@@ -204,7 +214,7 @@ bounded; a hung or slow run must fail the job, not idle.
 
 - **Fuzz smoke** — matrix over the three existing targets (`tool_call_json`,
   `codec_roundtrip`, `clamp_bounds`), `fail-fast: false`. Pinned toolchain
-  `dtolnay/rust-toolchain@nightly-2026-07-15` (no floating nightly) + pinned
+  `dtolnay/rust-toolchain@v1` with `toolchain: nightly-2026-07-15` and pinned
   `cargo install cargo-fuzz --locked --version 0.13.2`. The nightly pin is
   ALSO declared in the nested `fuzz/rust-toolchain.toml` (rustup resolves the
   nearest toolchain file, so every cargo/rustup invocation from `fuzz/` uses
@@ -217,24 +227,18 @@ bounded; a hung or slow run must fail the job, not idle.
   with exit 124 before the 300s budget elapsed), job `timeout-minutes: 15`.
   Ubuntu + `libudev-dev pkg-config`. On failure, upload
   `fuzz/artifacts/<target>/` + `fuzz/corpus/<target>/` via
-  `actions/upload-artifact@v7` (`if-no-files-found: warn`, `retention-days: 7`)
+  `actions/upload-artifact@v7.0.2` (`if-no-files-found: warn`, `retention-days: 7`)
   — missing paths warn but never mask the original failure.
-- **Mutation** — project Rust `dtolnay/rust-toolchain@1.97.1` (NOT nightly;
+- **Mutation** — project Rust `1.97.1` (NOT nightly;
   cargo-fuzz/nightly are isolated fuzz tooling, not an MSRV bump) + pinned
   `cargo install cargo-mutants --locked --version 27.1.0`. Focused scope only:
   `--file src/checksums.rs` and `--file 'src/framing/parsers/**'` (quote the
   glob), with `--cargo-arg=--locked`, `--timeout 120`, `--jobs 4`, `-- --lib`.
-  `--jobs 4` is REQUIRED: cargo-mutants' default is one job at a time, and
-  the old `--jobs 2` made the 1500s cap unreachable (81 mutants × ~90s / 2
-  jobs ≈ 61 min) so the run died with exit 124. The step also sets
-  `CARGO_INCREMENTAL: "1"` to override the dtolnay action's global
-  `CARGO_INCREMENTAL=0` — cargo-mutants reuses one scratch tree across all
-  mutants specifically to benefit from incremental builds, and without it
-  every mutant is a full ~50s rebuild (66 mutants never finished in 2400s).
-  Baseline stays enabled. Whole command wrapped in GNU `timeout 2400`, job
-  `timeout-minutes: 45`. Missed/time-out mutants fail the job — exit status
-  is never suppressed. On failure upload `mutants.out/` (same warn/no-mask
-  rule).
+  Run both `--shard 0/2` and `--shard 1/2` with identical filters and
+  `fail-fast: false`. Each runner requires four workers, `CARGO_INCREMENTAL=1`,
+  and the baseline check. Keep GNU `timeout 2400` and the 45-minute job
+  limit per shard. Missed mutants and timeouts fail the job. Each failed
+  shard uploads `mutants.out/` under its own artifact name.
 - These jobs are NOT a PR-required gate.
 - Windows serial E2E is **deferred**: no privileged virtual-port driver
   installation on GitHub-hosted runners (com0com-style drivers are
@@ -260,7 +264,7 @@ bounded; a hung or slow run must fail the job, not idle.
 
 ## Repo workflow
 
-- Rust toolchain policy: CI, release, and schema-drift workflows install Rust 1.97.1 (`dtolnay/rust-toolchain@1.97.1`, each followed by a `rustc --version --verbose` report step); Nix derives the same version from `rust-toolchain.toml`. Bump both together.
+- CI, release and schema-drift workflows select Rust 1.97.1 through the `toolchain` input of `dtolnay/rust-toolchain@v1`. Nix reads `rust-toolchain.toml`. Bump both together.
 - Conventional commits used here: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`.
 - CHANGELOG entries are brief. One bullet per change, a few lines max: what moved and why. No verification transcripts, no dependency-tree walkthroughs, no commit-message duplication — those live in the commit message. Entries record user-relevant deltas for the next release, not full narratives.
 - Never add attribution footers or co-author lines.
@@ -445,8 +449,8 @@ only the implementation invariants an agent must not break.
   policy row receives `ttlMs: 0` / `cacheScope: "private"` on every cacheable
   family: `tools/list`, `resources/list`, `resources/templates/list`,
   `resources/read` complete results for every URI kind, and `prompts/list`.
-  Legacy `2025-11-25` peers see NEITHER field — rmcp strips `resultType` for
-  legacy but does NOT strip cache fields, so the server omits them itself.
+  The server omits both fields for legacy `2025-11-25` peers independently
+  of any filtering by rmcp.
   The gate is one pure helper `cache_fields_for(Option<ProtocolVersion>)` in
   `src/mcp_protocol.rs` (exact policy-row match — never a `2026-07-28+`
   date/range rule); a second helper `read_result_with_cache_fields` in

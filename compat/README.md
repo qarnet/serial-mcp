@@ -75,6 +75,13 @@ alert. A newer rmcp would no longer prove that the current server interoperates
 with the actual pre-migration client. Any change to that exact pin or checksum
 is a product compatibility decision, not routine dependency maintenance.
 
+Use the HTTP fixture only with a trusted server. Its reqwest transport buffers
+non-streaming responses without a size limit
+([RUSTSEC-2026-0462](https://rustsec.org/advisories/RUSTSEC-2026-0462.html)).
+The shared runner starts the candidate binary on `127.0.0.1` and tests that
+local endpoint. The fixture accepts a URL on the command line, so a manual
+run against an untrusted server could exhaust memory even with a timeout.
+
 ## Prior compatibility-directory dependency updates
 
 The dependency updates made before the September 2026 rmcp alerts all affected
