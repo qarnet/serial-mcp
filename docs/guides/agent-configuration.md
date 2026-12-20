@@ -1,13 +1,10 @@
 # Agent configuration
 
-`serial-mcp` must be on your `PATH`. A Cargo installation normally makes it
-available as `serial-mcp`.
+For local stdio connections, [install serial-mcp](../../README.md#install)
+and put it on the client's `PATH`, or use the absolute path to the executable.
 
-Configuration formats differ between clients. For clients with a published JSON
-schema, this repository provides an example in [`example-configs/`](../../example-configs/).
-A Rust integration test validates that example. For clients without a published
-schema, use the official documentation. If a configuration stops working, check
-those docs. Schemas can change.
+Choose the [example](../../example-configs/) for your client and version.
+See [schema validation](#schema-validation) for test coverage.
 
 ## Port names by platform
 
@@ -52,14 +49,96 @@ This repository does not provide an example. Use `"context_servers"` as the
 top-level key. Do not add a `type` field. Zed infers the transport from
 `command` or `url`.
 
-## opencode
+## OpenCode
 
-opencode reads `opencode.json` or `opencode.jsonc` in a project. It reads
-`~/.config/opencode/opencode.json` globally. See the
-[opencode configuration documentation](https://opencode.ai/config.json).
-The schema is `https://opencode.ai/config.json`.
-Use [`example-configs/opencode.json`](../../example-configs/opencode.json) as an
-example. Use `"mcp"` as the top-level key, not `"mcpServers"`.
+Run `opencode --version` and `serial-mcp --version`. For an installed release,
+merge **one** of the following examples into your project's `opencode.json`
+or `opencode.jsonc`. For all projects, use `~/.config/opencode/opencode.json`
+instead. Replace `/dev/ttyACM0` with the exact port you intend to use, such as
+`COM3` on Windows. An empty allowlist permits all ports.
+
+### OpenCode V2
+
+Use [opencode-v2.json](../../example-configs/opencode-v2.json).
+[V2](https://opencode.ai/docs/mcp-servers) starts local servers under
+`mcp.servers` automatically. A project entry replaces the entire same-name
+server, so include both `type` and `command` even when overriding a global entry.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "serial-mcp": {
+        "type": "local",
+        "command": ["serial-mcp", "--allowlist=/dev/ttyACM0"]
+      }
+    }
+  },
+  "permissions": [
+    { "action": "serial-mcp_*", "resource": "*", "effect": "ask" },
+    { "action": "opencode_read_mcp_resource", "resource": "serial-mcp:*", "effect": "ask" }
+  ]
+}
+```
+
+### OpenCode V1
+
+Use [opencode.json](../../example-configs/opencode.json).
+[V1](https://opencode.ai/v1/docs/mcp-servers/) puts the server directly
+under `mcp` and uses `enabled` and singular `permission`.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "serial-mcp": {
+      "type": "local",
+      "command": ["serial-mcp", "--allowlist=/dev/ttyACM0"],
+      "enabled": true
+    }
+  },
+  "permission": { "serial-mcp_*": "ask" }
+}
+```
+
+### Check the connection
+
+Open the configured project and run `opencode mcp list` from that directory.
+Look for `serial-mcp` with status `connected`. In V2, use `/mcps` to check
+the running session. A cold `--standalone` check can show an empty list
+before startup finishes. For a CLI-only check, run `opencode debug config`
+to check the loaded files, then `opencode debug agents` and `opencode mcp list`
+against the same service. If the executable is missing, check the service's
+`PATH`.
+
+To check discovery, ask the agent to find `compute_checksum` in the
+`serial-mcp` catalog without invoking any serial tools. The examples request
+approval for serial tool calls. The allowlist restricts which ports the server
+can open, not which ports it can enumerate.
+
+### Developing serial-mcp with OpenCode V2
+
+This repository's [project config](../../opencode.json) runs the
+[`serial-mcp-dev` flake app](../../flake.nix). The OpenCode service needs
+`nix` on its `PATH` with `nix-command` and `flakes` enabled. From the checkout
+root, prebuild the server before opening the project:
+
+```sh
+nix build --no-update-lock-file .#serial-mcp
+nix run --offline --no-update-lock-file --max-jobs 0 --builders '' .#serial-mcp-dev -- --version
+```
+
+The app and the dev shell's `serial-mcp-dev` wrapper use the same package.
+The project command runs the app without an interactive shell, downloads or
+compilation during MCP startup. If the matching Nix output is missing, startup
+fails instead of running an installed release. Keep the `result` link, rebuild
+after changing build inputs, then reconnect in `/mcps`. Git flakes omit new
+files until Git tracks them.
+
+The project allows `/dev/ttyACM0` and `/dev/ttyUSB0`. For another device,
+set the exact port in a local override with the complete server definition.
+Do not grant access to all pseudo-terminals on a shared host.
 
 ## OpenAI Codex
 
@@ -80,44 +159,35 @@ describe the YAML format.
 
 ## HTTP transport (remote and headless)
 
-Start the server with `--transport=http` on the target machine:
+Start the server on the target machine. The default listener is loopback only:
 
 ```bash
-serial-mcp --transport=http
-# Set a custom bind address
-serial-mcp --transport=http --bind=0.0.0.0:8000
+serial-mcp --transport=http --allowlist=/dev/ttyACM0
 ```
 
-Use this configuration with any client that supports streamable HTTP:
+For OpenCode V1 or V2 on the same host, replace just the `serial-mcp` server
+object in the matching example with this Streamable HTTP entry. Keep the
+permissions in the client config. The server process owns the allowlist.
 
 ```json
 {
-  "mcpServers": {
-    "serial": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:8000/mcp"
-    }
-  }
+  "type": "remote",
+  "url": "http://127.0.0.1:8000/mcp"
 }
 ```
 
 ## Run from source without installing
 
-```json
-{
-  "mcp": {
-    "serial": {
-      "type": "local",
-      "command": [
-        "cargo", "run", "--quiet",
-        "--manifest-path", "/path/to/serial-mcp/Cargo.toml",
-        "--bin", "serial-mcp", "--",
-        "--allowlist=/dev/ttyACM*"
-      ]
-    }
-  }
-}
+For a Cargo build, run this from the checkout with the project toolchain:
+
+```sh
+cargo build --locked --bin serial-mcp
 ```
+
+In either OpenCode consumer example, replace the first `command` element
+with the absolute path to `target/debug/serial-mcp` (`serial-mcp.exe` on
+Windows). Build before connecting so compilation cannot exhaust the client's
+startup timeout. For this project's V2 setup, use the [flake app](#developing-serial-mcp-with-opencode-v2).
 
 ## Troubleshooting
 
@@ -132,8 +202,9 @@ Use this configuration with any client that supports streamable HTTP:
 
 ## Schema validation
 
-The config examples are validated against their published JSON schemas by a Rust
-integration test. The schemas are:
+The offline Rust integration test checks Claude Code, Codex and **OpenCode V1**
+against vendored snapshots of these schemas. The OpenCode snapshot predates
+`mcp.servers`. Check V2 with the [running client](#check-the-connection).
 
 ```
 claude_code_settings = "https://json.schemastore.org/claude-code-settings.json"
@@ -161,7 +232,7 @@ Each client also validates configuration at runtime:
 | Cursor | Settings → MCP. A green dot means connected |
 | VS Code | Open the Command Palette and run `MCP: List Servers` |
 | Zed | Open AI → MCP Servers |
-| opencode | Validation runs on startup; check `~/.local/share/opencode/opencode.log` |
+| OpenCode V1 and V2 | Run `opencode mcp list` in the project; V2 also offers `/mcps` |
 | Hermes Agent | Run `hermes mcp list` to see connected servers |
 
 If a configuration fails, use that client's documentation link to verify the

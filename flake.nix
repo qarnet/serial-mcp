@@ -123,11 +123,9 @@
           '';
         };
 
-        # Source-matched MCP server executable for the dev shell. Referencing
-        # ${serial-mcp} forces the current source derivation to be realized
-        # during shell activation, so OpenCode can start the server directly
-        # instead of triggering a (potentially cold) `nix run` build inside
-        # its MCP initialization deadline.
+        # Entering the dev shell realizes the same package as the flake app.
+        # OpenCode runs the app outside the shell with builds disabled, so
+        # prebuild it before connecting (docs/guides/agent-configuration.md).
         serial-mcp-dev = pkgs.writeShellScriptBin "serial-mcp-dev" ''
           exec ${serial-mcp}/bin/serial-mcp "$@"
         '';

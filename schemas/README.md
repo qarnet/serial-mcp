@@ -32,7 +32,10 @@ original URI, so the opencode schema is never rewritten to a local path.
 
 - `tests/config_schema_validation.rs::example_configs_match_vendored_schemas`
   validates exactly three fixture configs. They are Claude Code, Codex, and
-  opencode. The test uses the vendored schemas fully offline. Missing or
+  OpenCode V1 (`example-configs/opencode.json`). The OpenCode snapshot predates
+  V2. Check [the V2 example](../example-configs/opencode-v2.json) with
+  [OpenCode V2](../docs/guides/agent-configuration.md#check-the-connection).
+  The test uses the vendored schemas fully offline. Missing or
   malformed schema and fixture files fail the test. There is no skip path.
 - The ignored `example_configs_match_latest_upstream_schemas` test is the only
   networked check. That is intentional.

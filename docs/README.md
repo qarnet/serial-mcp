@@ -12,7 +12,7 @@ How do I accomplish a particular task with serial-mcp?
 
 | Guide | What it covers |
 |---|---|
-| [Agent Configuration](guides/agent-configuration.md) | Wiring the server into Claude Code, Claude Desktop, Cursor, VS Code, Zed, opencode, Codex, Hermes, and HTTP/remote setups; port names by platform; troubleshooting. |
+| [Agent Configuration](guides/agent-configuration.md) | Wiring the server into Claude Code, Claude Desktop, Cursor, VS Code, Zed, OpenCode V2 and V1, Codex, Hermes, and HTTP/remote setups; port names by platform; troubleshooting. |
 | [RX and Reading](guides/rx-and-reading.md) | The always-on RX ring, shared cursor, tagged `from` forms, timeouts/silence/match, ring wrap and `bytes_lost`, lossless hex fallback, the hardware flow-control caveat, `capture_boot`, and resource subscriptions. |
 | [Device Profiles](guides/device-profiles.md) | Automatic profile sessions: `profile_matches` outcomes, identity rules, generated/reused selection, overlay precedence, write-through learning, partial failures, revision CAS, rollback, deletion guard, `open_profile`, `save_profile`. |
 | [Persistent Capture](guides/persistent-capture.md) | The complete `export_log` contract: enabling with `--capture-dir`, quota options, the portable filename rules, atomic snapshots, the advisory lock, failure semantics, and the trust boundary. |
