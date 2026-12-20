@@ -101,7 +101,10 @@ Related-but-independent work is linked in Description text instead.
 
 ## Lifecycle
 
-- **Implementation agents may only begin `Ready` work.**
+Direct owner requests can proceed without creating a backlog item.
+For work tracked in Backlog.md, the following rules apply:
+
+- Start implementation only when the item is `Ready`.
 - **An agent may take an item to `Done`** (status edit, then
   `backlog task complete`) through the PR gate:
   1. acceptance criteria checked from real evidence;
@@ -110,10 +113,9 @@ Related-but-independent work is linked in Description text instead.
   4. the item's Done transition (status + move to `completed/`) committed
      together with the work in one PR whose title starts with the item ID
      (e.g. `PB-006: ...`).
-- **The PR merge by the human product owner is the official acceptance.**
-  A Done item merged into `main` is officially done. If the PR is rejected
-  or changes are requested, move the item back (`tasks/`, status In
-  Progress or Review), fix, and re-PR. An agent never merges its own PR.
+- **Acceptance is official when the PR merges into `main`.** If the PR is
+  rejected or changes are requested, move the item back to `tasks/` with
+  status In Progress or Review, fix the issue, and resubmit the PR.
 - **`Review` status** remains available for implementation-complete items
   awaiting direction or bundling, but it is not a required stop — the
   happy path is `In Progress -> Done` inside the PR.
@@ -142,8 +144,8 @@ stated non-goals.
 **Definition of Done** (agent-reachable, PR-gated) — acceptance criteria
 checked from real evidence; repository gates green; Final Summary filled
 with validation commands and outcomes; the Done transition committed
-together with the work in one PR titled with the item ID. Officially done
-when the human product owner merges that PR.
+together with the work in one PR titled with the item ID. Acceptance is
+official when that PR merges into `main`.
 
 **Blocked** requires a concrete external or technical obstacle recorded
 in Implementation Notes. An underspecified item is not blocked; it stays
