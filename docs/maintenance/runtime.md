@@ -165,20 +165,25 @@ preset, connection default, connection preset. Keep `rx_parser` beside
 `src/tools/control_ops.rs` validates framing before touching lines.
 `reset=null` arms without pulsing. Use a private cursor at `mark_offset`
 in `src/tools/read_loop.rs`; report ring wrap via `bytes_lost`. Bound capture
-by hold, settle and read timeout (5000 ms when omitted or null). Keep the
-result in memory without learning defaults.
+by hold, settle and read timeout (5000 ms when omitted or null). `capture_boot`
+reserves the connection's validated `max_buffered_bytes` from the output
+budget before reset and uses the same limit for the private read. Keep
+the result in memory without learning defaults.
 
 The pump holds `pump_gate` across read and append. Capture takes the same
 gate across input purge, live mark and assertion so stale bytes cannot
 appear after the mark. Hold `control_lock` across assertion, hold and
 release using `set_dtr_rts_unlocked`, then unlock before settle and read.
 Arm `ResetReleaseGuard` before assertion. Disarm only on successful release
-(closed or disconnected counts as released). On failure or unwind, drop
-retries best effort via public `set_dtr_rts` after the control guard drops.
-Report assertion/release failures as tool errors. On cancellation release
-first, then pass the cancelled token to the private read for `cancelled`
-and offsets. rmcp may discard the response, so also test observable line
-release and subsequent access.
+(closed or disconnected counts as released). Dropping an armed guard queues
+a best-effort release through public `set_dtr_rts` under `control_lock`.
+
+Return a tool error if assertion fails or release fails after the hold
+expires. If cancellation interrupts the hold, attempt release first. Log
+any release failure and leave the guard armed for retry. Even then, pass
+the cancelled token to the private read to preserve the `cancelled` outcome
+and offsets. rmcp may discard the response, so also test the release retry
+and subsequent access to the lines.
 
 ### Log export
 
