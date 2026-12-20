@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "snapshot": false,
+  "snapshots": false,
   "watcher": {
     "ignore": [
       ".git/**",
@@ -10,19 +10,19 @@
     ]
   },
   "mcp": {
-    "serial-mcp": {
-      "type": "local",
-      "command": [
-        "serial-mcp-dev",
-        "--allowlist=/dev/ttyACM*,/dev/ttyUSB*,/dev/pts/*"
-      ],
-      "enabled": true
-    },
-    "nordic-semiconductor-docs": {
-      "enabled": true
-    },
-    "zephyr-docs": {
-      "enabled": true
+    "servers": {
+      "serial-mcp": {
+        "type": "local",
+        "command": [
+          "nix", "run", "--offline", "--no-update-lock-file",
+          "--max-jobs", "0", "--builders", "", ".#serial-mcp-dev", "--",
+          "--allowlist=/dev/ttyACM0,/dev/ttyUSB0"
+        ]
+      }
     }
-  }
+  },
+  "permissions": [
+    { "action": "serial-mcp_*", "resource": "*", "effect": "ask" },
+    { "action": "opencode_read_mcp_resource", "resource": "serial-mcp:*", "effect": "ask" }
+  ]
 }

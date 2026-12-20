@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "serial-mcp": {
+        "type": "local",
+        "command": ["serial-mcp", "--allowlist=/dev/ttyACM0"]
+      }
+    }
+  },
+  "permissions": [
+    { "action": "serial-mcp_*", "resource": "*", "effect": "ask" },
+    { "action": "opencode_read_mcp_resource", "resource": "serial-mcp:*", "effect": "ask" }
+  ]
+}

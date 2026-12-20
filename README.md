@@ -95,7 +95,8 @@ sudo usermod -aG dialout $USER
 ## Connect an agent
 
 For client-specific setup, see the [agent configuration guide](docs/guides/agent-configuration.md).
-It covers Claude Code CLI, Claude Desktop, Cursor, VS Code, Zed, opencode,
+It covers Claude Code CLI, Claude Desktop, Cursor, VS Code, Zed,
+[OpenCode V2 and V1](docs/guides/agent-configuration.md#opencode),
 Codex, Hermes, and HTTP transport.
 
 <details>
