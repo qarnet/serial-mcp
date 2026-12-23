@@ -1,64 +1,38 @@
-# Product
+# Product planning
 
-Product intent and lifecycle for serial-mcp, managed with
-[Backlog.md](https://backlog.md). This file records the project-specific
-contract: configuration, field vocabulary, lifecycle semantics, and
-ownership boundaries. It is not an index of items; `backlog board` /
-`backlog task list` are the views.
+Use the private **serial-mcp** project in OpenProject, either in the web UI
+or through the `planning` MCP connection. Check the project and user before
+writing. If access is missing, ask the maintainer. Do not initialize a local
+tracker or create a second ticket in another project.
 
-- [Configuration](#configuration)
-- [Field vocabulary](#field-vocabulary)
-- [Lifecycle](#lifecycle)
-- [Definitions](#definitions)
-- [Section ownership](#section-ownership)
-- [Tooling](#tooling)
+OpenProject assigns new work package numbers. Search within this project
+for a legacy ID such as `PB-001` before creating work. Keep that ID in
+the subject. Do not allocate new `PB` IDs. Use the work package number
+for new items. Qualify cross-project references with the repository name.
 
-## Configuration
+The [last file-based backlog](https://github.com/qarnet/serial-mcp/tree/245eab42c3825951bf3bb32930edff8f57fca753/docs/product/backlog)
+is historical. Original Markdown is attached to migrated work packages,
+including the source revision in the filename. Keep these records and
+the Git history intact. Links to old task files are evidence, not current
+status. Do not restore them when merging an older branch.
 
-`backlog.config.yml` at the repository root (the backlog lives at
-`docs/product/backlog`, set by `backlog_directory`):
+## Status and priority
 
-```yaml
-statuses: ["Backlog", "Ready", "In Progress", "Blocked", "Review", "Done"]
-priorities: ["P0", "P1", "P2", "P3"]
-types: ["feature", "bug", "research", "refactor", "tech-debt", "docs"]
-task_prefix: "PB"
-zero_padded_ids: 3
-backlog_directory: "docs/product/backlog"
-remote_operations: false
-```
+| Product state | OpenProject Task status |
+|---|---|
+| Backlog | New |
+| Ready | New with `[Ready]` in the subject |
+| In Progress | In progress |
+| Review | In progress with `[Review]` in the subject |
+| Blocked | On hold |
+| Done | Closed |
+| Dropped by the owner | Rejected |
 
-Storage layout under `docs/product/backlog/`:
-
-```text
-tasks/       # active items (any non-terminal status)
-completed/   # terminal Done items (retained product history)
-archive/     # dropped items (retained, out of all views)
-drafts/      # not used
-```
-
-## Field vocabulary
-
-### IDs
-
-`PB-001`, `PB-002`, ... — allocated by `backlog task create` (monotonic
-max+1 across visible tasks; `backlog doctor` detects duplicates). IDs are
-never reused or renumbered; references use the ID, not the filename.
-
-### Status
-
-```text
-Backlog -> Ready -> In Progress -> Review -> Done
-                In Progress <-> Blocked
-any active status -> archived (dropped)
-```
-
-`Done` is the terminal status (last entry of `statuses`).
-`backlog task complete <id>` moves a Done task's file to `completed/`.
-
-**Dropped** is not a status. `backlog task archive <id>` moves an active
-item to `archive/tasks/` — the archive is our dropped history; the drop
-rationale is recorded in the item's Final Summary before archiving.
+Change status and the subject marker together. Remove obsolete markers.
+New alone does not mean Ready. Record blockers, dependencies, acceptance
+criteria and evidence on the work package. Preserve the original attachments
+when editing the current description. Use Immediate for P0, High for P1,
+Normal for P2 and Low for P3.
 
 ### Priority
 
@@ -82,7 +56,7 @@ docs        documentation is the primary deliverable
 
 ### Size and area (labels)
 
-Backlog.md has no native fields for these, so they ride as labels:
+Keep size and area in the work package description:
 
 ```text
 size:S | size:M | size:L        S localized, M several components, L cross-cutting
@@ -96,36 +70,24 @@ Ready. An L item normally stays Backlog until refined or split.
 
 ### Dependencies
 
-Native frontmatter `dependencies:` list of PB IDs — true sequencing only.
-Related-but-independent work is linked in Description text instead.
+Use predecessor relations only for true sequencing. Link independent
+related work in the description. Check legacy dependencies in the attached
+Markdown before starting an imported item.
 
 ## Lifecycle
 
-Direct owner requests can proceed without creating a backlog item.
-For work tracked in Backlog.md, the following rules apply:
+Direct owner requests can proceed without a new item. Check for existing
+work first. A direct request does not override an existing item's readiness,
+dependencies or holds. Start tracked implementation only from Ready.
 
-- Start implementation only when the item is `Ready`.
-- **An agent may take an item to `Done`** (status edit, then
-  `backlog task complete`) through the PR gate:
-  1. acceptance criteria checked from real evidence;
-  2. repository gates green;
-  3. Final Summary filled (outcome, decisions, validation);
-  4. the item's Done transition (status + move to `completed/`) committed
-     together with the work in one PR whose title starts with the item ID
-     (e.g. `PB-006: ...`).
-- **Acceptance is official when the PR merges into `main`.** If the PR is
-  rejected or changes are requested, move the item back to `tasks/` with
-  status In Progress or Review, fix the issue, and resubmit the PR.
-- **`Review` status** remains available for implementation-complete items
-  awaiting direction or bundling, but it is not a required stop — the
-  happy path is `In Progress -> Done` inside the PR.
-- `Done` does not imply a published release; `CHANGELOG.md` owns release
-  history.
-- **Dropped**: the human decides; record the rationale in Final Summary,
-  then `backlog task archive`. Archived items are retained permanently.
-- Status changes go through the `backlog` CLI (or MCP), not hand edits,
-  so IDs, filenames, and metadata stay consistent. Content edits
-  (Description, plan, notes) may be made in any editor.
+For tracked work, check the acceptance criteria against evidence, pass the
+repository gates and fill Final Summary. Link the work package to one PR
+whose title starts with the item ID. Record the closure and PR together.
+Acceptance is official only when that PR merges into `main`. If changes are
+requested or the PR is rejected, reopen in In Progress or Review and fix it.
+Review is optional, and Done does not imply a release. Only a human decides
+to drop work. Record why in Final Summary and mark it Rejected. Retain
+completed and dropped history permanently.
 
 ## Definitions
 
@@ -143,8 +105,8 @@ stated non-goals.
 
 **Definition of Done** (agent-reachable, PR-gated) — acceptance criteria
 checked from real evidence; repository gates green; Final Summary filled
-with validation commands and outcomes; the Done transition committed
-together with the work in one PR titled with the item ID. Acceptance is
+with validation commands and outcomes; the Closed work package linked
+to one PR titled with the item ID. Acceptance is
 official when that PR merges into `main`.
 
 **Blocked** requires a concrete external or technical obstacle recorded
@@ -167,27 +129,3 @@ Summary, acceptance-criteria checkbox state, validation evidence.
 **Shared metadata** (correctable when repository inspection proves the
 initial classification wrong; corrections stay visible in task history):
 size/area labels, dependencies.
-
-## Tooling
-
-The `backlog` executable is provided by the repository dev shell
-(`nix develop`), pinned through the flake input `backlog-md`
-(github:MrLesk/Backlog.md). It is intentionally not a global install:
-the tool version that understands this backlog lives with the repository.
-
-```bash
-nix develop -c backlog board          # terminal Kanban
-nix develop -c backlog task list -s Ready --plain
-nix develop -c backlog task PB-006 --plain
-nix develop -c backlog doctor         # duplicate/cycle validation
-nix develop -c backlog browser        # web UI (localhost)
-```
-
-The Markdown files are the store; the CLI, board, and web UI are views.
-Everything remains greppable:
-
-```bash
-rg 'status: Review' docs/product/backlog/tasks
-rg "area:tx" docs/product/backlog/tasks
-rg 'PB-017' docs/product
-```

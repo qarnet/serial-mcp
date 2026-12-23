@@ -35,8 +35,7 @@ What is planned, in progress, accepted, or dropped?
 
 | Document | What it covers |
 |---|---|
-| [Product contract](product/README.md) | Backlog.md configuration, field vocabulary, lifecycle states, Definitions of Ready/Review/Done, ownership boundaries. |
-| [Backlog](product/backlog/) | One Markdown file per item, managed with the `backlog` CLI (dev-shell). Active items live in `tasks/`; `completed/` and `archive/` retain product history. `backlog board` is the view; there is no Markdown table duplicate. |
+| [Product contract](product/README.md) | OpenProject workflow, historical task references, readiness, acceptance and field ownership. |
 
 ## Design — active technical designs
 

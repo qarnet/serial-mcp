@@ -15,22 +15,20 @@ If the work is already tracked, start implementation only when the item
 is `Ready`. Follow [the product contract](docs/product/README.md) for
 dependencies, definitions, field ownership and status transitions.
 
-- Use Backlog.md (`nix develop -c backlog task list -s Ready --plain`).
-  Change status through the CLI, never by hand. Use the `add-product-backlog-item`,
-  `refine-product-backlog-item` and `implement-product-backlog-item` skills
-  when available for the corresponding work. Keep subtasks inside the item.
+- Use the private `serial-mcp` project in OpenProject or the `planning`
+  MCP connection. Keep subtasks inside the item. Do not start a file tracker.
 - Respect product ownership of title, priority, status, type, product sections
   of the Description and acceptance-criteria text. Record the plan, notes,
   evidence and checkbox results in the item.
-- An agent may mark `Done` and run `backlog task complete <id>` only with
+- An agent may mark `Done` (Closed in OpenProject) only with
   evidence for the criteria, green repository gates and a Final Summary
-  covering decisions, commands and results. Commit the transition and move
-  to `completed/` with the work in one PR whose title starts with the
+  covering decisions, commands and results. Link the transition to the work
+  in one PR whose title starts with the
   item ID (for example, `PB-006: ...`).
   Acceptance is official on merge to `main`. For rejection or requested
-  changes, return the item to `tasks/` (In Progress or Review), fix and resubmit.
+  changes, reopen the item (In Progress or Review), fix and resubmit.
 - Retain completed and dropped history. Only a human decides to drop an
-  item. Record why in Final Summary before `backlog task archive <id>`.
+  item. Record why in Final Summary before marking it Rejected.
 
 Use conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`)
 without attribution footers. Keep changelog bullets short and user-facing.
