@@ -1,7 +1,6 @@
 # Stateless server runtime and platform portability plan
 
-Status: in progress — tracked as the server-runtime entry in
-OpenProject item `PB-001`; this document is the design.
+This design describes the baseline below, not the current release.
 
 Target baseline: `main` at `cbdcf8b61527f0dfced5f0fc0f71704774c72c71`. No
 runtime behavior changes have landed yet; all baseline citations were

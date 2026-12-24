@@ -1,7 +1,6 @@
 # Future design: continuous raw capture lifecycle
 
-Status: planned (deferred) — tracked by the recording + replay entry in
-OpenProject item `PB-025`. It is not implemented. No
+Continuous raw capture is not implemented. No
 `start_capture`/`stop_capture` tool exists. Current code ships only the safe
 persistent capture foundation (`--capture-dir` + `CaptureStore` + hardened
 `export_log`).

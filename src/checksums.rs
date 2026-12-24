@@ -7,9 +7,8 @@
 //! - [`lrc`]: Modbus ASCII LRC (Longitudinal Redundancy Check), the wrapping
 //!   two's complement of the byte sum.
 //!
-//! Multi-byte checksum support will use a trait abstraction. CRC-16 for Modbus
-//! RTU and FCS-16 for HDLC remain future scope, tracked in the product
-//! backlog (`docs/product/`).
+//! Neither algorithm validates multi-byte checksums such as Modbus RTU
+//! CRC-16 or HDLC FCS-16.
 
 /// NMEA-0183 `*XX` XOR checksum: XOR every byte in the supplied slice.
 pub(crate) fn xor_checksum(bytes: &[u8]) -> u8 {

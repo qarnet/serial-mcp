@@ -1,15 +1,14 @@
 # Protocol support matrix
 
 This matrix lists every serial protocol with a specification in the gitignored
-`resources/` symlink. Longer-horizon items are tracked in the
-[product backlog](../product/README.md).
+`resources/` symlink. Only rows marked `shipped` describe implemented support.
 
 Specs are cited, never committed. See the License column. Source files are
 named relative to `resources/`.
 
 ## Legend
 
-- Status values are `shipped`, `deferred` (product backlog), and `reference`
+- Status values are `shipped`, `deferred` (not implemented), and `reference`
   (not a serial-framing target).
 - Effort is the relative implementation cost for the current frame pipeline
   (`src/framing/`).

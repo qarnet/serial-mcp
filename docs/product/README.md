@@ -6,15 +6,14 @@ writing. If access is missing, ask the maintainer. Do not initialize a local
 tracker or create a second ticket in another project.
 
 OpenProject assigns new work package numbers. Search within this project
-for a legacy ID such as `PB-001` before creating work. Keep that ID in
+for the legacy ID before creating work. Keep that ID in
 the subject. Do not allocate new `PB` IDs. Use the work package number
 for new items. Qualify cross-project references with the repository name.
 
-The [last file-based backlog](https://github.com/qarnet/serial-mcp/tree/245eab42c3825951bf3bb32930edff8f57fca753/docs/product/backlog)
-is historical. Original Markdown is attached to migrated work packages,
-including the source revision in the filename. Keep these records and
-the Git history intact. Links to old task files are evidence, not current
-status. Do not restore them when merging an older branch.
+Keep planning, research and progress in OpenProject. Preserve original
+attachments and Git history. Do not restore ticket files from older branches.
+When behavior changes, update the affected guide. Record major decisions
+in ADRs. Documentation must stand on its own without links to tickets.
 
 ## Status and priority
 

@@ -33,12 +33,13 @@ dependencies, definitions, field ownership and status transitions.
 Use conventional commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`)
 without attribution footers. Keep changelog bullets short and user-facing.
 Put shipped workflows in `docs/guides/`, contracts in `docs/reference/`,
-decisions in `docs/adr/`, evidence in `docs/reports/` and procedures in
-`docs/maintenance/`. Link active designs in `docs/design/` to their items.
+major decisions in `docs/adr/` and procedures in `docs/maintenance/`.
+Keep plans, research, progress and task evidence in private OpenProject.
+Update guides for lasting changes. Do not put ticket links in docs.
 Before retiring a design, preserve durable details and the completed summary.
 Before retiring a branch, verify integration under any SHA (history and
-content) or deliberate abandonment. Park unique unfinished work in an item
-and design. Get approval before deleting a design or branch.
+content) or deliberate abandonment. Preserve unique unfinished work in
+OpenProject. Get approval before deleting a design or branch.
 
 ## Invariants
 

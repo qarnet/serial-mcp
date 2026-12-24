@@ -203,4 +203,4 @@ symlinks, ignore temp files and never delete unknown entries. Check count
 and `persist_noclobber` on a same-root temporary file. Pre-commit failure
 creates no final file. Unix directory sync failure after commit returns
 `durability_warning`; keep and count the file. Windows lacks that directory
-sync guarantee. Continuous capture remains a [design](../design/PB-025-continuous-capture.md).
+sync guarantee. Continuous capture is not implemented.
