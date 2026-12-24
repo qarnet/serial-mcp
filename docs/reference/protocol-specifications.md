@@ -32,7 +32,7 @@ behavior, see [the protocol guide](../guides/protocols.md).
 - The `cobs` mode implements *Consistent Overhead Byte Stuffing*, Stu Cheshire
   and Mary Baker, IEEE Network, 1999. The implementation uses the plain
   0x00-delimited Cheshire/Baker variant. The PPP-COBS draft variant with 0x7E is
-  not supported and is tracked in the product backlog (`docs/product/`).
+  not supported.
   <https://stuartcheshire.org/papers/COBSforToN.pdf>. See also
   draft-ietf-pppext-cobs-00, an expired Internet-Draft.
 
@@ -87,13 +87,11 @@ behavior, see [the protocol guide](../guides/protocols.md).
 ## Related standards for unimplemented features
 
 - HDLC follows ISO/IEC 13239 and RFC 1662, *PPP in HDLC Framing*.
-  <https://www.rfc-editor.org/rfc/rfc1662>. The product backlog
-  (`docs/product/`) tracks it as a future framing mode with FCS-16 checksum.
+  <https://www.rfc-editor.org/rfc/rfc1662>. The server does not implement
+  PPP framing or FCS-16 validation.
 - Modbus RTU uses Modbus over Serial Line, RTU mode, with binary frames and
-  CRC-16. The product backlog (`docs/product/`) tracks it as a future
-  feature. The `checksums.rs` module
-  would gain a CRC-16 function. The `Checksum` trait abstraction would return
-  when a second checksum width needs abstraction.
+  CRC-16. Unlike Modbus ASCII, RTU relies on gaps between frames.
+  The Modbus ASCII preset cannot delimit or validate RTU frames.
 
 ## Attribution
 

@@ -254,11 +254,10 @@ cargo test --locked --test device_parity_repeat public_boundary_repeat_gate -- -
 Production-path real-PTY fixture tests run on Linux. macOS and Windows run
 normal Rust build/test/clippy plus controlled-backend coverage.
 
-## Documentation and status
+## Documentation and support
 
-The [product backlog](docs/product/README.md) tracks planned and in-progress
-work, and the [documentation index](docs/README.md) links user guides,
-reference contracts, and reports.
+The [documentation index](docs/README.md) links user guides, reference
+contracts and architecture decisions.
 Report issues and feature requests on the [tracker](https://github.com/qarnet/serial-mcp/issues).
 
 - [CHANGELOG.md](CHANGELOG.md)

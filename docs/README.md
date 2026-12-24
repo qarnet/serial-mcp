@@ -29,25 +29,6 @@ What exactly is supported, guaranteed, configured, or standardized?
 | [Unsafe Code Rationale](reference/unsafe-code.md) | Test-only PTY registration boundary: scope, alternatives, ownership proof, risks, verification, and review triggers. |
 | [Protocol Specifications](reference/protocol-specifications.md) | Normative spec citations for the implemented protocols. |
 
-## Product — intent and lifecycle
-
-What is planned, in progress, accepted, or dropped?
-
-| Document | What it covers |
-|---|---|
-| [Product contract](product/README.md) | OpenProject workflow, historical task references, readiness, acceptance and field ownership. |
-
-## Design — active technical designs
-
-Documents that are substantial enough to need standalone reasoning:
-cross-boundary work, trade-off analysis, new subsystems. Transient by
-design; durable information moves to guides/reference/ADRs when work ships.
-
-| Design | Backlog item |
-|---|---|
-| [Server-runtime ownership](design/PB-001-server-runtime-ownership.md) | PB-001 |
-| [Continuous capture](design/PB-025-continuous-capture.md) | PB-025 |
-
 ## ADRs — durable architecture decisions
 
 [adr/](adr/) holds architecture decision records that outlive their
