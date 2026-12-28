@@ -136,6 +136,8 @@ struct ConnectionRegistry {
     connections: HashMap<String, Arc<SerialConnection>>,
     opening_ports: HashSet<String>,
     closing_ports: HashSet<String>,
+    // Abort cannot interrupt synchronous serial setup. Keep retry handles
+    // until completion so shutdown can join them even if close is cancelled.
     reconnect_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
 }
 
@@ -227,17 +229,13 @@ impl ConnectionManager {
                 .remove(id)
                 .ok_or_else(|| SerialError::ConnectionNotFound(id.to_string()))?;
             state.closing_ports.insert(connection.port().to_string());
+            if let Some(handle) = state.reconnect_tasks.get(id) {
+                handle.abort();
+            }
             connection
         };
 
         let port = connection.port().to_string();
-        // Abort any running reconnect task for this connection.
-        {
-            let mut state = self.state.lock().await;
-            if let Some(handle) = state.reconnect_tasks.remove(id) {
-                handle.abort();
-            }
-        }
         connection.log().closed();
         let result = connection.close().await;
 
@@ -332,8 +330,7 @@ impl ConnectionManager {
                     }
                 }
             }
-            // Task completes: handle stays in reconnect_tasks; supervisor
-            // prunes finished handles on its next poll.
+            // The next admission prunes finished handles.
         });
 
         state.reconnect_tasks.insert(id.to_string(), handle);
@@ -350,10 +347,10 @@ impl ConnectionManager {
         }
     }
 
-    /// Cancel a running reconnect task for the given connection.
+    /// Request cancellation without detaching an in-flight retry.
     pub async fn cancel_reconnect(&self, id: &str) {
-        let mut state = self.state.lock().await;
-        if let Some(handle) = state.reconnect_tasks.remove(id) {
+        let state = self.state.lock().await;
+        if let Some(handle) = state.reconnect_tasks.get(id) {
             handle.abort();
         }
     }

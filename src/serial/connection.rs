@@ -437,9 +437,12 @@ impl SerialConnection {
         *self.state.lock().expect("state mutex poisoned")
     }
 
-    /// Set the connection state.
+    /// Explicit close is terminal, even if a pending I/O operation finishes later.
     fn set_state(&self, new_state: ConnectionState) {
-        *self.state.lock().expect("state mutex poisoned") = new_state;
+        let mut state = self.state.lock().expect("state mutex poisoned");
+        if *state != ConnectionState::Closed {
+            *state = new_state;
+        }
     }
 
     /// Mark the connection as disconnected after a fatal I/O error.
@@ -498,11 +501,13 @@ impl SerialConnection {
         );
 
         let config = self.build_config();
+        // Close can race either synchronous config capture or the native open.
+        self.ensure_open()?;
         match build_stream(&config) {
             Ok(stream) => {
                 let mut io_lock = self.io.lock().await;
+                self.ensure_open()?;
                 *io_lock = Some(Box::new(stream));
-                self.closed.store(false, Ordering::SeqCst);
                 self.set_state(ConnectionState::Open);
                 self.log
                     .record(None, crate::log_buffer::LogEvent::ReconnectSuccess);
@@ -997,6 +1002,76 @@ mod tests {
 
         let err = reader.await.unwrap().unwrap_err();
         assert!(matches!(err, SerialError::ConnectionClosed(_)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn http_shutdown_joins_retry_even_when_close_is_cancelled() {
+        const WAIT: Duration = Duration::from_secs(3);
+        for cancel_close in [false, true] {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let path = nix::unistd::ttyname(&pty.slave).unwrap();
+            let (conn, _peer) = loopback_connection(path.to_str().unwrap());
+            let config = conn.build_config();
+            {
+                let mut policy = conn.reconnect_policy.lock().unwrap();
+                policy.enabled = true;
+                policy.initial_delay_ms = 10;
+            }
+            let manager = Arc::new(ConnectionManager::new());
+            let id = manager.insert(conn).await.unwrap();
+            let conn = manager.get(&id).await.unwrap();
+            conn.mark_disconnected("lost endpoint".into()).await;
+
+            // Block synchronous config capture after the retry has checked
+            // the connection state, before it can open the real PTY.
+            let (ready, gated) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel();
+            let blocked = Arc::clone(&conn);
+            let holder = tokio::task::spawn_blocking(move || {
+                let _guard = blocked.baud_rate.lock().unwrap();
+                ready.send(()).unwrap();
+                gate.recv_timeout(WAIT * 3)
+            });
+            gated.await.unwrap();
+            let shutdown = CancellationToken::new();
+            let (_factory, supervisor) = crate::SerialHandler::builder()
+                .connections(Arc::clone(&manager))
+                .build_http_factory(shutdown.clone());
+            // Use wall time while a runtime worker is deliberately blocked.
+            tokio::task::block_in_place(|| {
+                let deadline = Instant::now() + WAIT;
+                while conn.state() != ConnectionState::Reconnecting {
+                    assert!(Instant::now() < deadline, "retry never started");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+
+            if cancel_close {
+                // HTTP cancels the retry before invoking manager.close().
+                // Drop that caller while close waits for the I/O lock.
+                manager.cancel_reconnect(&id).await;
+                let _io = conn.io.lock().await;
+                let closing = conn.cancel_token();
+                tokio::select! {
+                    _ = closing.cancelled() => {}
+                    result = manager.close(&id) => panic!("close did not block: {result:?}"),
+                }
+            } else {
+                manager.close(&id).await.unwrap();
+            }
+            shutdown.cancel();
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(200)));
+            let early = supervisor.is_finished();
+            release.send(()).unwrap();
+            holder.await.unwrap().unwrap();
+            assert!(!early, "shutdown left an in-flight retry behind");
+            timeout(WAIT, supervisor).await.unwrap().unwrap();
+            assert_eq!(conn.state(), ConnectionState::Closed);
+            assert!(conn.write(b"late").await.is_err());
+            let replacement = SerialConnection::open(config).await.unwrap();
+            replacement.close().await.unwrap();
+        }
     }
 
     #[test]
