@@ -276,40 +276,42 @@ impl ConnectionManager {
         id: &str,
         rx_sessions: Arc<crate::rx_session::RxSessionManager>,
     ) {
-        let conn = match self.get(id).await {
-            Ok(c) => c,
-            Err(_) => return,
+        // Keep admission and insertion atomic. Cancelling the supervisor
+        // must never leave a spawned retry without a registered handle.
+        let mut state = self.state.lock().await;
+        let Some(conn) = state.connections.get(id).cloned() else {
+            return;
         };
-        let policy = conn.reconnect_policy.lock().expect("poisoned").clone();
+        let policy = conn
+            .reconnect_policy
+            .lock()
+            .expect("reconnect policy mutex poisoned")
+            .clone();
         if !policy.enabled {
             return;
         }
         // Avoid spawning a duplicate task. Prune finished handles first.
-        {
-            let mut state = self.state.lock().await;
-            state.reconnect_tasks.retain(|_, h| !h.is_finished());
-            if state.reconnect_tasks.contains_key(id) {
-                return;
-            }
+        state.reconnect_tasks.retain(|_, h| !h.is_finished());
+        if state.reconnect_tasks.contains_key(id) {
+            return;
         }
 
         let id_owned = id.to_string();
-        let conn_clone = Arc::clone(&conn);
         let handle = tokio::spawn(async move {
             let mut delay_ms = policy.initial_delay_ms;
             let mut attempts: u32 = 0;
             loop {
                 // Stop when the connection is open or closed.
-                let state = conn_clone.state();
+                let state = conn.state();
                 if state == ConnectionState::Open || state == ConnectionState::Closed {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
 
-                match conn_clone.reconnect().await {
+                match conn.reconnect().await {
                     Ok(()) => {
                         // Reset attempt counter after successful reconnect.
-                        conn_clone.reset_reconnect_attempts();
+                        conn.reset_reconnect_attempts();
                         // Restart the RX pump so data flows again.
                         if let Some(session) = rx_sessions.get(&id_owned).await {
                             session.ensure_pump_running();
@@ -319,8 +321,7 @@ impl ConnectionManager {
                     Err(_e) => {
                         attempts += 1;
                         if policy.max_attempts > 0 && attempts >= policy.max_attempts {
-                            conn_clone
-                                .log()
+                            conn.log()
                                 .record(None, crate::log_buffer::LogEvent::ReconnectExhausted);
                             break;
                         }
@@ -335,8 +336,18 @@ impl ConnectionManager {
             // prunes finished handles on its next poll.
         });
 
-        let mut state = self.state.lock().await;
         state.reconnect_tasks.insert(id.to_string(), handle);
+    }
+
+    /// Called after the HTTP supervisor stops admitting retries.
+    pub(crate) async fn stop_reconnect_tasks(&self) {
+        let tasks = std::mem::take(&mut self.state.lock().await.reconnect_tasks);
+        for task in tasks.values() {
+            task.abort();
+        }
+        for task in tasks.into_values() {
+            let _ = task.await;
+        }
     }
 
     /// Cancel a running reconnect task for the given connection.

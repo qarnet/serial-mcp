@@ -200,6 +200,7 @@ pub struct TestServer {
     pub hub: Arc<ResourceEventHub>,
     shutdown: CancellationToken,
     handle: tokio::task::JoinHandle<()>,
+    supervisor: tokio::task::JoinHandle<()>,
     watcher: Option<PortWatcher>,
 }
 
@@ -271,25 +272,18 @@ impl TestServer {
             )),
             Arc::clone(&hub),
         ));
-        let manager_for_service = Arc::clone(&manager);
-        let profile_store_for_service = Arc::clone(&profile_store);
-        let provider_for_service = Arc::clone(&provider);
-        let capture_store_for_service = Arc::clone(&capture_store);
-        let hub_for_service = Arc::clone(&hub);
-        let rx_sessions_for_service = Arc::clone(&rx_sessions);
+        let (factory, supervisor) = SerialHandler::builder()
+            .connections(Arc::clone(&manager))
+            .security(security)
+            .profile_store(profile_store)
+            .capture_store(capture_store)
+            .port_provider(Arc::clone(&provider))
+            .resource_events(Arc::clone(&hub))
+            .rx_sessions(rx_sessions)
+            .build_http_factory(shutdown.child_token());
         let shutdown_for_service = shutdown.child_token();
         let service = StreamableHttpService::new(
-            move || {
-                Ok(SerialHandler::builder()
-                    .connections(Arc::clone(&manager_for_service))
-                    .security(security.clone())
-                    .profile_store(Arc::clone(&profile_store_for_service))
-                    .capture_store(Arc::clone(&capture_store_for_service))
-                    .port_provider(Arc::clone(&provider_for_service))
-                    .resource_events(Arc::clone(&hub_for_service))
-                    .rx_sessions(Arc::clone(&rx_sessions_for_service))
-                    .build())
-            },
+            move || Ok(factory()),
             LocalSessionManager::default().into(),
             StreamableHttpServerConfig::default().with_cancellation_token(shutdown_for_service),
         );
@@ -316,6 +310,7 @@ impl TestServer {
             hub,
             shutdown,
             handle,
+            supervisor,
             watcher,
         }
     }
@@ -331,6 +326,7 @@ impl TestServer {
         }
         self.handle.abort();
         let _ = (&mut self.handle).await;
+        (&mut self.supervisor).await.unwrap();
     }
 }
 

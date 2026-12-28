@@ -20,6 +20,13 @@ RX sessions with the shared budget and hub. Otherwise two stateless calls can
 lose access to the same pump, ring and cursor. Exercise this with
 `stateless_requests_share_session_ring_and_cursor`.
 
+Call `SerialHandlerBuilder::build_http_factory` once per HTTP server. Pass
+the factory to the HTTP service and keep the supervisor handle. Calling
+`build()` per request starts a new polling task each time. Cancel the server
+token and await the supervisor to stop polling and drain pending retries.
+`tests/http_reconnect.rs` checks task counts and Linux PTY recovery between
+clients.
+
 ### Wire behavior
 
 Follow the [version policy](../reference/mcp-version-compatibility-policy.md).
