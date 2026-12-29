@@ -1005,6 +1005,67 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelled_close_reserves_port_until_io_finishes_then_allows_reopen() {
+        const WAIT: Duration = Duration::from_secs(2);
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let path = nix::unistd::ttyname(&pty.slave).unwrap();
+        let (template, _) = loopback_connection(path.to_str().unwrap());
+        let config = template.build_config();
+        let manager = Arc::new(ConnectionManager::new());
+        let id = manager.open(config.clone()).await.unwrap();
+        let old = manager.get(&id).await.unwrap();
+
+        // Keep the original descriptor live after the manager removes its ID.
+        let gate = old.io.lock().await;
+        let closing = old.cancel_token();
+        let caller = {
+            let manager = Arc::clone(&manager);
+            let id = id.clone();
+            tokio::spawn(async move { manager.close(&id).await })
+        };
+        timeout(WAIT, closing.cancelled()).await.unwrap();
+        assert!(manager.get(&id).await.is_err());
+        let assert_reserved = async || {
+            assert!(matches!(
+                timeout(WAIT, manager.open(config.clone())).await.unwrap(),
+                Err(SerialError::PortAlreadyOpening(_))
+            ));
+        };
+        assert_reserved().await;
+        caller.abort();
+        let cancelled = timeout(WAIT, caller).await.unwrap().unwrap_err();
+        assert!(cancelled.is_cancelled());
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+            assert_reserved().await;
+        }
+
+        drop(gate);
+        let reopened = timeout(WAIT, async {
+            loop {
+                match manager.open(config.clone()).await {
+                    Err(SerialError::PortAlreadyOpening(_)) => tokio::task::yield_now().await,
+                    other => break other.unwrap(),
+                }
+            }
+        })
+        .await
+        .expect("same manager could not reopen the port after cancelled close");
+        assert_ne!(id, reopened);
+        assert_eq!(manager.count().await, 1);
+        assert!(matches!(
+            manager.open(config).await,
+            Err(SerialError::PortAlreadyOpen { connection_id: Some(owner), .. }) if owner == reopened
+        ));
+        timeout(WAIT, manager.close(&reopened))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(manager.count().await, 0);
+    }
+
+    #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn http_shutdown_joins_retry_even_when_close_is_cancelled() {
         const WAIT: Duration = Duration::from_secs(3);

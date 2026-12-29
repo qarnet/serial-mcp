@@ -221,7 +221,12 @@ impl ConnectionManager {
 
     /// Remove a connection, cancel in-flight operations, flush RX, and close
     /// the underlying port before allowing a reopen.
+    ///
+    /// Requires a running Tokio runtime. Once the ID is removed, teardown
+    /// continues even if the caller stops waiting. The port stays reserved
+    /// until the underlying close finishes, including on an I/O error.
     pub async fn close(&self, id: &str) -> Result<()> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
         let connection = {
             let mut state = self.state.lock().await;
             let connection = state
@@ -235,12 +240,18 @@ impl ConnectionManager {
             connection
         };
 
-        let port = connection.port().to_string();
-        connection.log().closed();
-        let result = connection.close().await;
-
-        self.state.lock().await.closing_ports.remove(&port);
-        result
+        // Transfer both responsibilities before the next await. Dropping
+        // the caller's JoinHandle detaches the task without cancelling it.
+        let state = Arc::clone(&self.state);
+        runtime
+            .spawn(async move {
+                connection.log().closed();
+                let result = connection.close().await;
+                state.lock().await.closing_ports.remove(connection.port());
+                result
+            })
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     /// Look up an existing connection by id.
