@@ -533,11 +533,25 @@ async fn open_connection(
 
     // Create the RX session and start the always-on pump with a budgeted ring.
     // The session is idempotent; an existing session is reused.
-    let session = ctx
+    let session = match ctx
         .rx_sessions
         .get_or_create(Arc::clone(&connection), resolved.rx_buffer_size)
         .await
-        .map_err(|e| log_tool_err("open", "Failed to create RX session", e))?;
+    {
+        Ok(session) => session,
+        Err(error) => {
+            // The port is already registered, but the caller has no ID to
+            // close it with. Roll it back without learning profile settings.
+            if let Err(cleanup) = ctx
+                .connections
+                .close_with_rx(&connection_id, Some(Arc::clone(ctx.rx_sessions)))
+                .await
+            {
+                tracing::warn!("Failed to roll back open of {connection_id}: {cleanup}");
+            }
+            return Err(log_tool_err("open", "Failed to create RX session", error));
+        }
+    };
     debug!(
         "rx_session: pump started for {} (ring={} bytes)",
         session.connection_id(),

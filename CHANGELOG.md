@@ -39,8 +39,10 @@
 
 - HTTP requests now share one reconnect supervisor. Shutting down the
   server stops pending retries so they cannot reopen a port afterward.
-- Cancelled or failed closes now release the port and its receive buffer
-  after teardown, so the server can reopen the port without restarting.
+- Cancelled or failed closes now release the port, receive buffer and
+  transmit queue. Reopening waits for any native reconnect to finish.
+- `open` and `open_profile` no longer leave the port in use when the
+  receive buffer exceeds the available budget.
 - Update `es-toolkit` and `hono` in the MCP validation tools.
 
 ## [0.9.4]

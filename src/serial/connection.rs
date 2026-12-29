@@ -122,6 +122,8 @@ pub struct SerialConnection {
     parity: StdMutex<Parity>,
     flow_control: StdMutex<FlowControl>,
     io: Mutex<Option<Box<dyn SerialIo>>>,
+    #[cfg(test)]
+    native_open_gate: Option<Box<dyn Fn() + Send + Sync>>,
     close_token: CancellationToken,
     closed: AtomicBool,
     /// Total bytes written to the device via the `write` tool.
@@ -234,6 +236,8 @@ impl SerialConnection {
             parity: StdMutex::new(config.parity),
             flow_control: StdMutex::new(config.flow_control),
             io: Mutex::new(Some(io)),
+            #[cfg(test)]
+            native_open_gate: None,
             close_token: CancellationToken::new(),
             closed: AtomicBool::new(false),
             tx_bytes: AtomicU64::new(0),
@@ -501,11 +505,16 @@ impl SerialConnection {
         );
 
         let config = self.build_config();
-        // Close can race either synchronous config capture or the native open.
+        // Close waits on this lock before releasing the port reservation.
+        // Cover the native open itself: abort cannot interrupt synchronous I/O.
+        let mut io_lock = self.io.lock().await;
         self.ensure_open()?;
+        #[cfg(test)]
+        if let Some(gate) = &self.native_open_gate {
+            gate();
+        }
         match build_stream(&config) {
             Ok(stream) => {
-                let mut io_lock = self.io.lock().await;
                 self.ensure_open()?;
                 *io_lock = Some(Box::new(stream));
                 self.set_state(ConnectionState::Open);
@@ -1063,6 +1072,81 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(manager.count().await, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn native_retry_excludes_reopen_through_close_and_shutdown() {
+        const WAIT: Duration = Duration::from_secs(3);
+        for cancel in [false, true] {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let path = nix::unistd::ttyname(&pty.slave).unwrap();
+            let (mut conn, _peer) = loopback_connection(path.to_str().unwrap());
+            let config = conn.build_config();
+            {
+                let mut policy = conn.reconnect_policy.lock().unwrap();
+                policy.enabled = true;
+                policy.initial_delay_ms = 10;
+            }
+            // Simulate a native open that is already past its last preflight
+            // check and cannot be interrupted by aborting the async task.
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let started = Arc::clone(&entered);
+            let (release, gate) = std::sync::mpsc::channel();
+            let gate = StdMutex::new(gate);
+            conn.native_open_gate = Some(Box::new(move || {
+                started.notify_one();
+                gate.lock().unwrap().recv_timeout(WAIT * 3).unwrap();
+            }));
+            let manager = Arc::new(ConnectionManager::new());
+            let id = manager.insert(conn).await.unwrap();
+            let old = manager.get(&id).await.unwrap();
+            old.mark_disconnected("lost endpoint".into()).await;
+            let shutdown = CancellationToken::new();
+            let (_factory, supervisor) = crate::SerialHandler::builder()
+                .connections(Arc::clone(&manager))
+                .build_http_factory(shutdown.clone());
+            timeout(WAIT, entered.notified()).await.unwrap();
+            let caller = {
+                let manager = Arc::clone(&manager);
+                let id = id.clone();
+                tokio::spawn(async move { manager.close(&id).await })
+            };
+            timeout(WAIT, old.cancel_token().cancelled()).await.unwrap();
+            if cancel {
+                caller.abort();
+            }
+            shutdown.cancel();
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(100)));
+            let early = manager.open(config.clone()).await;
+            let joined_early = supervisor.is_finished();
+            release.send(()).unwrap();
+            assert!(
+                matches!(early, Err(SerialError::PortAlreadyOpening(_))),
+                "{early:?}"
+            );
+            assert!(!joined_early);
+            let result = timeout(WAIT, caller).await.unwrap();
+            if cancel {
+                assert!(result.unwrap_err().is_cancelled());
+            } else {
+                result.unwrap().unwrap();
+            }
+            timeout(WAIT, supervisor).await.unwrap().unwrap();
+            let fresh = timeout(WAIT, async {
+                loop {
+                    match manager.open(config.clone()).await {
+                        Err(SerialError::PortAlreadyOpening(_)) => tokio::task::yield_now().await,
+                        other => break other.unwrap(),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_ne!(id, fresh);
+            assert_eq!(old.state(), ConnectionState::Closed);
+            manager.close(&fresh).await.unwrap();
+        }
     }
 
     #[cfg(target_os = "linux")]

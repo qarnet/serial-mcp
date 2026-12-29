@@ -141,6 +141,13 @@ ID's pump and return the ring budget before releasing the port reservation.
 Keep this cleanup in the task: the handler can be cancelled, and a close
 error still retires the ID.
 
+If `open` or `open_profile` cannot allocate a ring, roll back the registered
+port before returning the budget error. A late read or transaction must
+not recreate a ring for a closed ID. Each handler's TX worker retires its
+entry on close, even if another handler closed the connection. Keep the
+I/O lock across native reconnect setup so close cannot release the port
+while that open is in flight.
+
 See [RX and reading](../guides/rx-and-reading.md) and
 [protocol presets](../guides/protocols.md). `src/tools/io_ops.rs` uses
 `src/precedence.rs::resolve_field` per field: explicit argument, call
