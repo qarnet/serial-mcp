@@ -438,3 +438,56 @@ async fn cancelled_close_releases_tx() {
 async fn failed_close_releases_tx() {
     check_tx_cleanup(Outcome::FailShutdown).await;
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cancelled_queued_reconnect_allows_automatic_recovery() {
+    let pty = nix::pty::openpty(None, None).unwrap();
+    let path = nix::unistd::ttyname(&pty.slave).unwrap();
+    let ports = Arc::new(Ports::default());
+    let (started, release) = ports.gate_next_close();
+    let manager = Arc::new(ConnectionManager::with_opener(ports.clone()));
+    let shutdown = CancellationToken::new();
+    let (factory, supervisor) = SerialHandler::builder()
+        .connections(manager.clone())
+        .port_provider(ports)
+        .build_http_factory(shutdown.clone());
+    let args = serde_json::from_value(serde_json::json!({
+        "port": path, "reconnect_policy": {"enabled": true, "initial_delay_ms": 10}
+    }))
+    .unwrap();
+    let id = factory()
+        .open(Parameters(args))
+        .await
+        .unwrap()
+        .0
+        .connection_id;
+    let conn = manager.get(&id).await.unwrap();
+    let disconnect = tokio::spawn(async move {
+        conn.mark_disconnected("lost endpoint".into()).await;
+    });
+    timeout(WAIT, started).await.unwrap().unwrap();
+    // Poll the manual request until it queues behind backend shutdown, then
+    // drop it without allowing the supervisor's next polling cycle to run.
+    let handler = factory();
+    tokio::select! {
+        biased;
+        _ = handler.reconnect(Parameters(ReconnectArgs { connection_id: id.clone() })) =>
+            panic!("reconnect did not wait for backend shutdown"),
+        _ = std::future::ready(()) => {}
+    }
+    release.send(Ok(())).unwrap();
+    disconnect.await.unwrap();
+    let conn = manager.get(&id).await.unwrap();
+    timeout(WAIT, async {
+        while conn.state() != crate::serial::ConnectionState::Open {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("automatic recovery stuck in {:?}", conn.state()));
+    write(&handler, &id, "recovered").await;
+    close(handler, id).await.unwrap();
+    shutdown.cancel();
+    supervisor.await.unwrap();
+}
