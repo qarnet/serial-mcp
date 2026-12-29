@@ -226,6 +226,14 @@ impl ConnectionManager {
     /// continues even if the caller stops waiting. The port stays reserved
     /// until the underlying close finishes, including on an I/O error.
     pub async fn close(&self, id: &str) -> Result<()> {
+        self.close_with_rx(id, None).await
+    }
+
+    pub(crate) async fn close_with_rx(
+        &self,
+        id: &str,
+        rx_sessions: Option<Arc<crate::rx_session::RxSessionManager>>,
+    ) -> Result<()> {
         let runtime = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
         let connection = {
             let mut state = self.state.lock().await;
@@ -240,13 +248,18 @@ impl ConnectionManager {
             connection
         };
 
-        // Transfer both responsibilities before the next await. Dropping
+        // Transfer teardown before the next await. Dropping
         // the caller's JoinHandle detaches the task without cancelling it.
         let state = Arc::clone(&self.state);
         runtime
             .spawn(async move {
                 connection.log().closed();
                 let result = connection.close().await;
+                // A failed close also retires the ID. Return its ring budget
+                // before a new open can claim this port.
+                if let Some(sessions) = rx_sessions {
+                    sessions.remove(connection.id()).await;
+                }
                 state.lock().await.closing_ports.remove(connection.port());
                 result
             })

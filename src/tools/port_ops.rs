@@ -697,6 +697,15 @@ pub async fn close(
     store: &Arc<crate::profile_store::ProfileStore>,
     args: CloseArgs,
 ) -> Result<Json<CloseResult>, String> {
+    close_with_rx(connections, store, args, None).await
+}
+
+pub(crate) async fn close_with_rx(
+    connections: &Arc<ConnectionManager>,
+    store: &Arc<crate::profile_store::ProfileStore>,
+    args: CloseArgs,
+    rx_sessions: Option<Arc<RxSessionManager>>,
+) -> Result<Json<CloseResult>, String> {
     debug!("Closing {}", args.connection_id);
 
     // Retain the connection Arc and binding before the registry removes it so
@@ -708,13 +717,16 @@ pub async fn close(
     // persistence so no concurrent durable mutation can interleave.
     let _learning_guard = conn.learning_lock().lock().await;
 
-    connections.close(&args.connection_id).await.map_err(|e| {
-        log_tool_err(
-            "close",
-            &format!("Failed to close connection {}", args.connection_id),
-            e,
-        )
-    })?;
+    connections
+        .close_with_rx(&args.connection_id, rx_sessions)
+        .await
+        .map_err(|e| {
+            log_tool_err(
+                "close",
+                &format!("Failed to close connection {}", args.connection_id),
+                e,
+            )
+        })?;
     info!("Closed connection {}", args.connection_id);
 
     // After successful hardware close, persist effective defaults when the

@@ -135,6 +135,12 @@ on the next durable rewrite.
 
 ## Serial I/O
 
+The handler passes its shared RX registry through `port_ops::close_with_rx`.
+Once the connection manager removes an ID, its teardown task must stop that
+ID's pump and return the ring budget before releasing the port reservation.
+Keep this cleanup in the task: the handler can be cancelled, and a close
+error still retires the ID.
+
 See [RX and reading](../guides/rx-and-reading.md) and
 [protocol presets](../guides/protocols.md). `src/tools/io_ops.rs` uses
 `src/precedence.rs::resolve_field` per field: explicit argument, call

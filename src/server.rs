@@ -372,14 +372,18 @@ impl SerialHandler {
         let connection_id = args.connection_id.clone();
         // Cancel any running reconnect task so it doesn't try to reopen.
         self.connections.cancel_reconnect(&connection_id).await;
-        let result = port_ops::close(&self.connections, &self.profile_store, args).await?;
+        let result = port_ops::close_with_rx(
+            &self.connections,
+            &self.profile_store,
+            args,
+            Some(Arc::clone(&self.rx_sessions)),
+        )
+        .await?;
         // Publish only after the successful close: connections list + the
         // (now-closed) detail URI as a final hint.
         self.resource_events.publish_connections_changed();
         self.resource_events
             .publish_connection_detail_changed(&connection_id);
-        // Shut down RX session (pump + consumers) for this connection.
-        self.rx_sessions.remove(&connection_id).await;
         // Shut down TX session (worker) for this connection.
         self.tx_sessions.remove(&connection_id).await;
         Ok(result)
@@ -1362,6 +1366,9 @@ use crate::resources::{
     parse_resource_uri, ConnectionsResource, ResourceUriKind, URI_CONNECTIONS,
     URI_CONNECTION_LOG_TEMPLATE, URI_CONNECTION_RAW_TEMPLATE, URI_CONNECTION_TEMPLATE, URI_PORTS,
 };
+
+#[cfg(test)]
+mod close_tests;
 
 #[cfg(test)]
 mod tests {
