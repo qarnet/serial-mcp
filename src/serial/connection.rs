@@ -110,6 +110,13 @@ fn io_error_from_serialport(err: serialport::Error) -> std::io::Error {
 
 // Single open connection.
 
+#[cfg(test)]
+#[derive(PartialEq)]
+enum ReconnectPhase {
+    CaptureConfig,
+    NativeOpen,
+}
+
 /// Open serial port. State lives behind mutexes, so sharing through [`Arc`] is
 /// cheap.
 pub struct SerialConnection {
@@ -122,6 +129,8 @@ pub struct SerialConnection {
     parity: StdMutex<Parity>,
     flow_control: StdMutex<FlowControl>,
     io: Mutex<Option<Box<dyn SerialIo>>>,
+    #[cfg(test)]
+    reconnect_gate: Option<Box<dyn Fn(ReconnectPhase) + Send + Sync>>,
     close_token: CancellationToken,
     closed: AtomicBool,
     /// Total bytes written to the device via the `write` tool.
@@ -234,6 +243,8 @@ impl SerialConnection {
             parity: StdMutex::new(config.parity),
             flow_control: StdMutex::new(config.flow_control),
             io: Mutex::new(Some(io)),
+            #[cfg(test)]
+            reconnect_gate: None,
             close_token: CancellationToken::new(),
             closed: AtomicBool::new(false),
             tx_bytes: AtomicU64::new(0),
@@ -437,9 +448,12 @@ impl SerialConnection {
         *self.state.lock().expect("state mutex poisoned")
     }
 
-    /// Set the connection state.
+    /// Explicit close is terminal, even if a pending I/O operation finishes later.
     fn set_state(&self, new_state: ConnectionState) {
-        *self.state.lock().expect("state mutex poisoned") = new_state;
+        let mut state = self.state.lock().expect("state mutex poisoned");
+        if *state != ConnectionState::Closed {
+            *state = new_state;
+        }
     }
 
     /// Mark the connection as disconnected after a fatal I/O error.
@@ -489,6 +503,17 @@ impl SerialConnection {
             return Err(SerialError::ConnectionClosed(self.display_name()));
         }
 
+        let config = self.build_config();
+        // Close waits on this lock before releasing the port reservation.
+        // Cover the native open itself: abort cannot interrupt synchronous I/O.
+        let mut io_lock = self.io.lock().await;
+        self.ensure_open()?;
+        // Another retry may have succeeded while we waited. Only publish an
+        // attempt after acquiring I/O: a cancelled waiter must leave the
+        // disconnected state eligible for automatic recovery.
+        if self.state() == ConnectionState::Open {
+            return Ok(());
+        }
         self.set_state(ConnectionState::Reconnecting);
         self.reconnect_attempts.fetch_add(1, Ordering::SeqCst);
         let attempt = self.reconnect_attempts.load(Ordering::SeqCst) as u32;
@@ -497,12 +522,14 @@ impl SerialConnection {
             crate::log_buffer::LogEvent::ReconnectStart { attempt },
         );
 
-        let config = self.build_config();
+        #[cfg(test)]
+        if let Some(gate) = &self.reconnect_gate {
+            gate(ReconnectPhase::NativeOpen);
+        }
         match build_stream(&config) {
             Ok(stream) => {
-                let mut io_lock = self.io.lock().await;
+                self.ensure_open()?;
                 *io_lock = Some(Box::new(stream));
-                self.closed.store(false, Ordering::SeqCst);
                 self.set_state(ConnectionState::Open);
                 self.log
                     .record(None, crate::log_buffer::LogEvent::ReconnectSuccess);
@@ -532,6 +559,10 @@ impl SerialConnection {
     /// Build a `ConnectionConfig` from the current connection state,
     /// for use in reconnect.
     fn build_config(&self) -> ConnectionConfig {
+        #[cfg(test)]
+        if let Some(gate) = &self.reconnect_gate {
+            gate(ReconnectPhase::CaptureConfig);
+        }
         ConnectionConfig {
             port: self.port.clone(),
             name: self.name.clone(),
@@ -997,6 +1028,269 @@ mod tests {
 
         let err = reader.await.unwrap().unwrap_err();
         assert!(matches!(err, SerialError::ConnectionClosed(_)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelled_close_reserves_port_until_io_finishes_then_allows_reopen() {
+        const WAIT: Duration = Duration::from_secs(2);
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let path = nix::unistd::ttyname(&pty.slave).unwrap();
+        let (template, _) = loopback_connection(path.to_str().unwrap());
+        let config = template.build_config();
+        let manager = Arc::new(ConnectionManager::new());
+        let id = manager.open(config.clone()).await.unwrap();
+        let old = manager.get(&id).await.unwrap();
+
+        // Keep the original descriptor live after the manager removes its ID.
+        let gate = old.io.lock().await;
+        let closing = old.cancel_token();
+        let caller = {
+            let manager = Arc::clone(&manager);
+            let id = id.clone();
+            tokio::spawn(async move { manager.close(&id).await })
+        };
+        timeout(WAIT, closing.cancelled()).await.unwrap();
+        assert!(manager.get(&id).await.is_err());
+        let assert_reserved = async || {
+            assert!(matches!(
+                timeout(WAIT, manager.open(config.clone())).await.unwrap(),
+                Err(SerialError::PortAlreadyOpening(_))
+            ));
+        };
+        assert_reserved().await;
+        caller.abort();
+        let cancelled = timeout(WAIT, caller).await.unwrap().unwrap_err();
+        assert!(cancelled.is_cancelled());
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+            assert_reserved().await;
+        }
+
+        drop(gate);
+        let reopened = timeout(WAIT, async {
+            loop {
+                match manager.open(config.clone()).await {
+                    Err(SerialError::PortAlreadyOpening(_)) => tokio::task::yield_now().await,
+                    other => break other.unwrap(),
+                }
+            }
+        })
+        .await
+        .expect("same manager could not reopen the port after cancelled close");
+        assert_ne!(id, reopened);
+        assert_eq!(manager.count().await, 1);
+        assert!(matches!(
+            manager.open(config).await,
+            Err(SerialError::PortAlreadyOpen { connection_id: Some(owner), .. }) if owner == reopened
+        ));
+        timeout(WAIT, manager.close(&reopened))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(manager.count().await, 0);
+    }
+
+    // Block just the first attempt at the selected synchronous boundary.
+    #[cfg(target_os = "linux")]
+    fn gate_retry(
+        conn: &mut SerialConnection,
+        phase: ReconnectPhase,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (start, entered) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let first = StdMutex::new(Some((start, gate)));
+        conn.reconnect_gate = Some(Box::new(move |at| {
+            if at == phase {
+                if let Some((start, gate)) = first.lock().unwrap().take() {
+                    start.send(()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(9)).unwrap();
+                }
+            }
+        }));
+        (entered, release)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn queued_manual_reconnect_reuses_successful_automatic_retry() {
+        use crate::log_buffer::LogEvent;
+        use crate::tools::{port_ops, types::ReconnectArgs};
+
+        const WAIT: Duration = Duration::from_secs(3);
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let path = nix::unistd::ttyname(&pty.slave).unwrap();
+        let (mut conn, _peer) = loopback_connection(path.to_str().unwrap());
+        {
+            let mut policy = conn.reconnect_policy.lock().unwrap();
+            policy.enabled = true;
+            policy.initial_delay_ms = 10;
+        }
+        let (entered, release) = gate_retry(&mut conn, ReconnectPhase::NativeOpen);
+        let manager = Arc::new(ConnectionManager::new());
+        let id = manager.insert(conn).await.unwrap();
+        let conn = manager.get(&id).await.unwrap();
+        conn.mark_disconnected("lost endpoint".into()).await;
+        let shutdown = CancellationToken::new();
+        let (_factory, supervisor) = crate::SerialHandler::builder()
+            .connections(manager.clone())
+            .build_http_factory(shutdown.clone());
+        timeout(WAIT, entered).await.unwrap().unwrap();
+        let mut manual = std::pin::pin!(port_ops::reconnect(
+            &manager,
+            ReconnectArgs {
+                connection_id: id.clone()
+            }
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut manual => panic!("manual reconnect did not wait for native setup"),
+            _ = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
+        let result = timeout(WAIT, manual).await.unwrap().unwrap().0;
+        assert_eq!(result.connection_id, id);
+        assert_eq!(result.state, ConnectionState::Open);
+        assert_eq!(conn.write(b"ping").await.unwrap(), 4);
+        let log = conn.log().snapshot();
+        assert_eq!(
+            log.iter()
+                .filter(|e| matches!(e.event, LogEvent::ReconnectStart { .. }))
+                .count(),
+            1
+        );
+        assert!(log
+            .iter()
+            .any(|e| matches!(e.event, LogEvent::ReconnectSuccess)));
+        assert!(!log
+            .iter()
+            .any(|e| matches!(e.event, LogEvent::ReconnectFailed { .. })));
+        manager.close(&id).await.unwrap();
+        shutdown.cancel();
+        timeout(WAIT, supervisor).await.unwrap().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn native_retry_excludes_reopen_through_close_and_shutdown() {
+        const WAIT: Duration = Duration::from_secs(3);
+        for cancel in [false, true] {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let path = nix::unistd::ttyname(&pty.slave).unwrap();
+            let (mut conn, _peer) = loopback_connection(path.to_str().unwrap());
+            let config = conn.build_config();
+            {
+                let mut policy = conn.reconnect_policy.lock().unwrap();
+                policy.enabled = true;
+                policy.initial_delay_ms = 10;
+            }
+            // Simulate a native open that is already past its last preflight
+            // check and cannot be interrupted by aborting the async task.
+            let (entered, release) = gate_retry(&mut conn, ReconnectPhase::NativeOpen);
+            let manager = Arc::new(ConnectionManager::new());
+            let id = manager.insert(conn).await.unwrap();
+            let old = manager.get(&id).await.unwrap();
+            old.mark_disconnected("lost endpoint".into()).await;
+            let shutdown = CancellationToken::new();
+            let (_factory, supervisor) = crate::SerialHandler::builder()
+                .connections(Arc::clone(&manager))
+                .build_http_factory(shutdown.clone());
+            timeout(WAIT, entered).await.unwrap().unwrap();
+            let caller = {
+                let manager = Arc::clone(&manager);
+                let id = id.clone();
+                tokio::spawn(async move { manager.close(&id).await })
+            };
+            timeout(WAIT, old.cancel_token().cancelled()).await.unwrap();
+            if cancel {
+                caller.abort();
+            }
+            shutdown.cancel();
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(100)));
+            let early = manager.open(config.clone()).await;
+            let joined_early = supervisor.is_finished();
+            release.send(()).unwrap();
+            assert!(
+                matches!(early, Err(SerialError::PortAlreadyOpening(_))),
+                "{early:?}"
+            );
+            assert!(!joined_early);
+            let result = timeout(WAIT, caller).await.unwrap();
+            if cancel {
+                assert!(result.unwrap_err().is_cancelled());
+            } else {
+                result.unwrap().unwrap();
+            }
+            timeout(WAIT, supervisor).await.unwrap().unwrap();
+            let fresh = timeout(WAIT, async {
+                loop {
+                    match manager.open(config.clone()).await {
+                        Err(SerialError::PortAlreadyOpening(_)) => tokio::task::yield_now().await,
+                        other => break other.unwrap(),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_ne!(id, fresh);
+            assert_eq!(old.state(), ConnectionState::Closed);
+            manager.close(&fresh).await.unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn http_shutdown_joins_retry_even_when_close_is_cancelled() {
+        const WAIT: Duration = Duration::from_secs(3);
+        for cancel_close in [false, true] {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let path = nix::unistd::ttyname(&pty.slave).unwrap();
+            let (mut conn, _peer) = loopback_connection(path.to_str().unwrap());
+            let config = conn.build_config();
+            {
+                let mut policy = conn.reconnect_policy.lock().unwrap();
+                policy.enabled = true;
+                policy.initial_delay_ms = 10;
+            }
+            let (entered, release) = gate_retry(&mut conn, ReconnectPhase::CaptureConfig);
+            let manager = Arc::new(ConnectionManager::new());
+            let id = manager.insert(conn).await.unwrap();
+            let conn = manager.get(&id).await.unwrap();
+            conn.mark_disconnected("lost endpoint".into()).await;
+
+            let shutdown = CancellationToken::new();
+            let (_factory, supervisor) = crate::SerialHandler::builder()
+                .connections(Arc::clone(&manager))
+                .build_http_factory(shutdown.clone());
+            timeout(WAIT, entered).await.unwrap().unwrap();
+
+            if cancel_close {
+                // HTTP cancels the retry before invoking manager.close().
+                // Drop that caller while close waits for the I/O lock.
+                manager.cancel_reconnect(&id).await;
+                let _io = conn.io.lock().await;
+                let closing = conn.cancel_token();
+                tokio::select! {
+                    _ = closing.cancelled() => {}
+                    result = manager.close(&id) => panic!("close did not block: {result:?}"),
+                }
+            } else {
+                manager.close(&id).await.unwrap();
+            }
+            shutdown.cancel();
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(200)));
+            let early = supervisor.is_finished();
+            release.send(()).unwrap();
+            assert!(!early, "shutdown left an in-flight retry behind");
+            timeout(WAIT, supervisor).await.unwrap().unwrap();
+            assert_eq!(conn.state(), ConnectionState::Closed);
+            assert!(conn.write(b"late").await.is_err());
+            let replacement = SerialConnection::open(config).await.unwrap();
+            replacement.close().await.unwrap();
+        }
     }
 
     #[test]

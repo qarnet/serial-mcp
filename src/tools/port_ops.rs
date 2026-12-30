@@ -533,11 +533,25 @@ async fn open_connection(
 
     // Create the RX session and start the always-on pump with a budgeted ring.
     // The session is idempotent; an existing session is reused.
-    let session = ctx
+    let session = match ctx
         .rx_sessions
         .get_or_create(Arc::clone(&connection), resolved.rx_buffer_size)
         .await
-        .map_err(|e| log_tool_err("open", "Failed to create RX session", e))?;
+    {
+        Ok(session) => session,
+        Err(error) => {
+            // The port is already registered, but the caller has no ID to
+            // close it with. Roll it back without learning profile settings.
+            if let Err(cleanup) = ctx
+                .connections
+                .close_with_rx(&connection_id, Some(Arc::clone(ctx.rx_sessions)))
+                .await
+            {
+                tracing::warn!("Failed to roll back open of {connection_id}: {cleanup}");
+            }
+            return Err(log_tool_err("open", "Failed to create RX session", error));
+        }
+    };
     debug!(
         "rx_session: pump started for {} (ring={} bytes)",
         session.connection_id(),
@@ -697,6 +711,15 @@ pub async fn close(
     store: &Arc<crate::profile_store::ProfileStore>,
     args: CloseArgs,
 ) -> Result<Json<CloseResult>, String> {
+    close_with_rx(connections, store, args, None).await
+}
+
+pub(crate) async fn close_with_rx(
+    connections: &Arc<ConnectionManager>,
+    store: &Arc<crate::profile_store::ProfileStore>,
+    args: CloseArgs,
+    rx_sessions: Option<Arc<RxSessionManager>>,
+) -> Result<Json<CloseResult>, String> {
     debug!("Closing {}", args.connection_id);
 
     // Retain the connection Arc and binding before the registry removes it so
@@ -708,13 +731,16 @@ pub async fn close(
     // persistence so no concurrent durable mutation can interleave.
     let _learning_guard = conn.learning_lock().lock().await;
 
-    connections.close(&args.connection_id).await.map_err(|e| {
-        log_tool_err(
-            "close",
-            &format!("Failed to close connection {}", args.connection_id),
-            e,
-        )
-    })?;
+    connections
+        .close_with_rx(&args.connection_id, rx_sessions)
+        .await
+        .map_err(|e| {
+            log_tool_err(
+                "close",
+                &format!("Failed to close connection {}", args.connection_id),
+                e,
+            )
+        })?;
     info!("Closed connection {}", args.connection_id);
 
     // After successful hardware close, persist effective defaults when the

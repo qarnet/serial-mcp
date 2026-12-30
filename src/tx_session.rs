@@ -7,8 +7,8 @@
 //! The TX worker does not contend with the active RX pump.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Weak};
 
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::{mpsc, oneshot};
@@ -20,6 +20,8 @@ use crate::error::SerialError;
 use crate::serial::{FlushTarget, SerialConnection};
 
 const TX_CHANNEL_CAPACITY: usize = 64;
+
+type Sessions = AsyncMutex<HashMap<String, Arc<TxSession>>>;
 
 enum TxRequest {
     Write {
@@ -39,10 +41,14 @@ pub struct TxSession {
 
 impl TxSession {
     pub fn new(connection: Arc<SerialConnection>) -> Self {
+        Self::with_registry(connection, Weak::new())
+    }
+
+    fn with_registry(connection: Arc<SerialConnection>, sessions: Weak<Sessions>) -> Self {
         let connection_id = connection.id().to_string();
         let close_token = connection.cancel_token();
         let (tx, rx) = mpsc::channel(TX_CHANNEL_CAPACITY);
-        let handle = tokio::spawn(tx_worker(connection, rx, close_token));
+        let handle = tokio::spawn(tx_worker(connection, rx, close_token, sessions));
         Self {
             connection_id,
             tx: StdMutex::new(Some(tx)),
@@ -105,6 +111,7 @@ async fn tx_worker(
     connection: Arc<SerialConnection>,
     mut rx: mpsc::Receiver<TxRequest>,
     close_token: CancellationToken,
+    sessions: Weak<Sessions>,
 ) {
     let conn_id = connection.id().to_string();
     info!("tx_session: worker entered for {conn_id}");
@@ -129,11 +136,18 @@ async fn tx_worker(
         }
     }
 
+    // Close may fail, lose its waiter or run on another handler. Retire this
+    // handler's entry on terminal close without keeping its registry alive.
+    if close_token.is_cancelled() {
+        if let Some(sessions) = sessions.upgrade() {
+            sessions.lock().await.remove(&conn_id);
+        }
+    }
     info!("tx_session: worker exiting for {conn_id}");
 }
 
 pub struct TxSessionManager {
-    sessions: AsyncMutex<HashMap<String, Arc<TxSession>>>,
+    sessions: Arc<Sessions>,
 }
 
 impl Default for TxSessionManager {
@@ -145,7 +159,7 @@ impl Default for TxSessionManager {
 impl TxSessionManager {
     pub fn new() -> Self {
         Self {
-            sessions: AsyncMutex::new(HashMap::new()),
+            sessions: Arc::default(),
         }
     }
 
@@ -155,7 +169,10 @@ impl TxSessionManager {
         if let Some(existing) = sessions.get(&conn_id) {
             return Arc::clone(existing);
         }
-        let session = Arc::new(TxSession::new(connection));
+        let session = Arc::new(TxSession::with_registry(
+            connection,
+            Arc::downgrade(&self.sessions),
+        ));
         sessions.insert(conn_id, Arc::clone(&session));
         debug!(
             "tx_session: created new session for connection {}",

@@ -136,6 +136,8 @@ struct ConnectionRegistry {
     connections: HashMap<String, Arc<SerialConnection>>,
     opening_ports: HashSet<String>,
     closing_ports: HashSet<String>,
+    // Abort cannot interrupt synchronous serial setup. Keep retry handles
+    // until completion so shutdown can join them even if close is cancelled.
     reconnect_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
 }
 
@@ -219,7 +221,20 @@ impl ConnectionManager {
 
     /// Remove a connection, cancel in-flight operations, flush RX, and close
     /// the underlying port before allowing a reopen.
+    ///
+    /// Requires a running Tokio runtime. Once the ID is removed, teardown
+    /// continues even if the caller stops waiting. The port stays reserved
+    /// until the underlying close finishes, including on an I/O error.
     pub async fn close(&self, id: &str) -> Result<()> {
+        self.close_with_rx(id, None).await
+    }
+
+    pub(crate) async fn close_with_rx(
+        &self,
+        id: &str,
+        rx_sessions: Option<Arc<crate::rx_session::RxSessionManager>>,
+    ) -> Result<()> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(std::io::Error::other)?;
         let connection = {
             let mut state = self.state.lock().await;
             let connection = state
@@ -227,22 +242,29 @@ impl ConnectionManager {
                 .remove(id)
                 .ok_or_else(|| SerialError::ConnectionNotFound(id.to_string()))?;
             state.closing_ports.insert(connection.port().to_string());
+            if let Some(handle) = state.reconnect_tasks.get(id) {
+                handle.abort();
+            }
             connection
         };
 
-        let port = connection.port().to_string();
-        // Abort any running reconnect task for this connection.
-        {
-            let mut state = self.state.lock().await;
-            if let Some(handle) = state.reconnect_tasks.remove(id) {
-                handle.abort();
-            }
-        }
-        connection.log().closed();
-        let result = connection.close().await;
-
-        self.state.lock().await.closing_ports.remove(&port);
-        result
+        // Transfer teardown before the next await. Dropping
+        // the caller's JoinHandle detaches the task without cancelling it.
+        let state = Arc::clone(&self.state);
+        runtime
+            .spawn(async move {
+                connection.log().closed();
+                let result = connection.close().await;
+                // A failed close also retires the ID. Return its ring budget
+                // before a new open can claim this port.
+                if let Some(sessions) = rx_sessions {
+                    sessions.remove(connection.id()).await;
+                }
+                state.lock().await.closing_ports.remove(connection.port());
+                result
+            })
+            .await
+            .map_err(std::io::Error::other)?
     }
 
     /// Look up an existing connection by id.
@@ -276,40 +298,42 @@ impl ConnectionManager {
         id: &str,
         rx_sessions: Arc<crate::rx_session::RxSessionManager>,
     ) {
-        let conn = match self.get(id).await {
-            Ok(c) => c,
-            Err(_) => return,
+        // Keep admission and insertion atomic. Cancelling the supervisor
+        // must never leave a spawned retry without a registered handle.
+        let mut state = self.state.lock().await;
+        let Some(conn) = state.connections.get(id).cloned() else {
+            return;
         };
-        let policy = conn.reconnect_policy.lock().expect("poisoned").clone();
+        let policy = conn
+            .reconnect_policy
+            .lock()
+            .expect("reconnect policy mutex poisoned")
+            .clone();
         if !policy.enabled {
             return;
         }
         // Avoid spawning a duplicate task. Prune finished handles first.
-        {
-            let mut state = self.state.lock().await;
-            state.reconnect_tasks.retain(|_, h| !h.is_finished());
-            if state.reconnect_tasks.contains_key(id) {
-                return;
-            }
+        state.reconnect_tasks.retain(|_, h| !h.is_finished());
+        if state.reconnect_tasks.contains_key(id) {
+            return;
         }
 
         let id_owned = id.to_string();
-        let conn_clone = Arc::clone(&conn);
         let handle = tokio::spawn(async move {
             let mut delay_ms = policy.initial_delay_ms;
             let mut attempts: u32 = 0;
             loop {
                 // Stop when the connection is open or closed.
-                let state = conn_clone.state();
+                let state = conn.state();
                 if state == ConnectionState::Open || state == ConnectionState::Closed {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
 
-                match conn_clone.reconnect().await {
+                match conn.reconnect().await {
                     Ok(()) => {
                         // Reset attempt counter after successful reconnect.
-                        conn_clone.reset_reconnect_attempts();
+                        conn.reset_reconnect_attempts();
                         // Restart the RX pump so data flows again.
                         if let Some(session) = rx_sessions.get(&id_owned).await {
                             session.ensure_pump_running();
@@ -319,8 +343,7 @@ impl ConnectionManager {
                     Err(_e) => {
                         attempts += 1;
                         if policy.max_attempts > 0 && attempts >= policy.max_attempts {
-                            conn_clone
-                                .log()
+                            conn.log()
                                 .record(None, crate::log_buffer::LogEvent::ReconnectExhausted);
                             break;
                         }
@@ -331,18 +354,27 @@ impl ConnectionManager {
                     }
                 }
             }
-            // Task completes: handle stays in reconnect_tasks; supervisor
-            // prunes finished handles on its next poll.
+            // The next admission prunes finished handles.
         });
 
-        let mut state = self.state.lock().await;
         state.reconnect_tasks.insert(id.to_string(), handle);
     }
 
-    /// Cancel a running reconnect task for the given connection.
+    /// Called after the HTTP supervisor stops admitting retries.
+    pub(crate) async fn stop_reconnect_tasks(&self) {
+        let tasks = std::mem::take(&mut self.state.lock().await.reconnect_tasks);
+        for task in tasks.values() {
+            task.abort();
+        }
+        for task in tasks.into_values() {
+            let _ = task.await;
+        }
+    }
+
+    /// Request cancellation without detaching an in-flight retry.
     pub async fn cancel_reconnect(&self, id: &str) {
-        let mut state = self.state.lock().await;
-        if let Some(handle) = state.reconnect_tasks.remove(id) {
+        let state = self.state.lock().await;
+        if let Some(handle) = state.reconnect_tasks.get(id) {
             handle.abort();
         }
     }

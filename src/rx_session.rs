@@ -363,7 +363,7 @@ impl RxSessionManager {
     /// `ring_capacity` is ignored because the ring was already allocated at
     /// open time.
     ///
-    /// Returns `Err(String)` if ring budget reservation fails.
+    /// Returns an error if the connection has closed or the ring cannot be reserved.
     pub async fn get_or_create(
         &self,
         connection: Arc<SerialConnection>,
@@ -373,6 +373,12 @@ impl RxSessionManager {
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get(&conn_id) {
             return Ok(Arc::clone(existing));
+        }
+        // A request can retain the connection across a TX acknowledgement.
+        // Check under the same lock as removal so it cannot recreate a retired
+        // ring. A disconnected port can still reconnect and keep its history.
+        if connection.state() == crate::serial::ConnectionState::Closed {
+            return Err(crate::error::SerialError::ConnectionClosed(conn_id).to_string());
         }
         let session = Arc::new(RxSession::new(
             connection,

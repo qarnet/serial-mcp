@@ -14,6 +14,7 @@ use rmcp::{
     RoleServer, ServerHandler,
 };
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 use tracing::info;
 
@@ -206,6 +207,36 @@ impl SerialHandlerBuilder {
     /// [`SerialHandlerBuilder::rx_sessions`] was injected, constructs a manager
     /// for the standalone handler.
     pub fn build(self) -> SerialHandler {
+        let handler = self.build_handler();
+        handler.spawn_reconnect_supervisor();
+        handler
+    }
+
+    /// Build once per HTTP server. Requests share reconnect supervision but
+    /// retain their own TX sessions. Cancel `shutdown` and await the returned
+    /// task to stop polling and drain retries on this server's manager.
+    pub fn build_http_factory(
+        self,
+        shutdown: CancellationToken,
+    ) -> (impl Fn() -> SerialHandler, tokio::task::JoinHandle<()>) {
+        let handler = self.build_handler();
+        let connections = Arc::clone(&handler.connections);
+        let rx_sessions = Arc::clone(&handler.rx_sessions);
+        let supervisor = tokio::spawn(async move {
+            tokio::select! {
+                _ = shutdown.cancelled() => {}
+                _ = supervise_reconnect(&connections, &rx_sessions) => {}
+            }
+            connections.stop_reconnect_tasks().await;
+        });
+        let factory = move || SerialHandler {
+            tx_sessions: Arc::new(TxSessionManager::new()),
+            ..handler.clone()
+        };
+        (factory, supervisor)
+    }
+
+    fn build_handler(self) -> SerialHandler {
         let SerialHandlerOptions {
             connections,
             security,
@@ -223,7 +254,7 @@ impl SerialHandlerBuilder {
                 Arc::clone(&resource_events),
             )),
         };
-        let handler = SerialHandler {
+        SerialHandler {
             connections,
             security,
             rx_sessions,
@@ -233,9 +264,20 @@ impl SerialHandlerBuilder {
             capture_store,
             port_provider,
             resource_events,
-        };
-        handler.spawn_reconnect_supervisor();
-        handler
+        }
+    }
+}
+
+async fn supervise_reconnect(connections: &ConnectionManager, rx_sessions: &Arc<RxSessionManager>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        for (id, conn) in connections.list_all().await {
+            if conn.state() == crate::serial::ConnectionState::Disconnected {
+                connections
+                    .start_reconnect(&id, Arc::clone(rx_sessions))
+                    .await;
+            }
+        }
     }
 }
 
@@ -272,23 +314,7 @@ impl SerialHandler {
     pub fn spawn_reconnect_supervisor(&self) {
         let connections = Arc::clone(&self.connections);
         let rx_sessions = Arc::clone(&self.rx_sessions);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                let all = connections.list_all().await;
-                for (id, conn) in all {
-                    let state = conn.state();
-                    if state == crate::serial::ConnectionState::Disconnected {
-                        let policy = conn.reconnect_policy.lock().expect("poisoned").clone();
-                        if policy.enabled {
-                            connections
-                                .start_reconnect(&id, Arc::clone(&rx_sessions))
-                                .await;
-                        }
-                    }
-                }
-            }
-        });
+        tokio::spawn(async move { supervise_reconnect(&connections, &rx_sessions).await });
     }
 
     #[tool(
@@ -346,14 +372,18 @@ impl SerialHandler {
         let connection_id = args.connection_id.clone();
         // Cancel any running reconnect task so it doesn't try to reopen.
         self.connections.cancel_reconnect(&connection_id).await;
-        let result = port_ops::close(&self.connections, &self.profile_store, args).await?;
+        let result = port_ops::close_with_rx(
+            &self.connections,
+            &self.profile_store,
+            args,
+            Some(Arc::clone(&self.rx_sessions)),
+        )
+        .await?;
         // Publish only after the successful close: connections list + the
         // (now-closed) detail URI as a final hint.
         self.resource_events.publish_connections_changed();
         self.resource_events
             .publish_connection_detail_changed(&connection_id);
-        // Shut down RX session (pump + consumers) for this connection.
-        self.rx_sessions.remove(&connection_id).await;
         // Shut down TX session (worker) for this connection.
         self.tx_sessions.remove(&connection_id).await;
         Ok(result)
@@ -1336,6 +1366,9 @@ use crate::resources::{
     parse_resource_uri, ConnectionsResource, ResourceUriKind, URI_CONNECTIONS,
     URI_CONNECTION_LOG_TEMPLATE, URI_CONNECTION_RAW_TEMPLATE, URI_CONNECTION_TEMPLATE, URI_PORTS,
 };
+
+#[cfg(test)]
+mod close_tests;
 
 #[cfg(test)]
 mod tests {

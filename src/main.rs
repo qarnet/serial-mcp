@@ -369,32 +369,26 @@ async fn run_http(
     );
 
     let shutdown = tokio_util::sync::CancellationToken::new();
+    // Signal background tasks even on a failed bind or cancelled host future.
+    let _shutdown_guard = shutdown.clone().drop_guard();
     let manager = Arc::new(ConnectionManager::new());
     // One process-wide RX session registry per server (ring + pump + shared
     // cursor): cloned into every stateless HTTP handler factory so
     // sequential reads share ring/cursor state across requests.
     let rx_sessions = Arc::new(RxSessionManager::new(Arc::clone(&budget), Arc::clone(&hub)));
-    let manager_for_service = Arc::clone(&manager);
-    let budget_for_service = Arc::clone(&budget);
-    let profile_store_for_service = Arc::clone(&profile_store);
-    let capture_store_for_service = Arc::clone(&capture_store);
-    let port_provider_for_service = Arc::clone(&port_provider);
-    let hub_for_service = Arc::clone(&hub);
-    let rx_sessions_for_service = Arc::clone(&rx_sessions);
+    let (factory, supervisor) = SerialHandler::builder()
+        .connections(manager)
+        .security(security)
+        .budget(budget)
+        .profile_store(profile_store)
+        .capture_store(capture_store)
+        .port_provider(Arc::clone(&port_provider))
+        .resource_events(Arc::clone(&hub))
+        .rx_sessions(rx_sessions)
+        .build_http_factory(shutdown.child_token());
 
     let service = StreamableHttpService::new(
-        move || {
-            Ok(SerialHandler::builder()
-                .connections(Arc::clone(&manager_for_service))
-                .security(security.clone())
-                .budget(Arc::clone(&budget_for_service))
-                .profile_store(Arc::clone(&profile_store_for_service))
-                .capture_store(Arc::clone(&capture_store_for_service))
-                .port_provider(Arc::clone(&port_provider_for_service))
-                .resource_events(Arc::clone(&hub_for_service))
-                .rx_sessions(Arc::clone(&rx_sessions_for_service))
-                .build())
-        },
+        move || Ok(factory()),
         LocalSessionManager::default().into(),
         // Exact protocol policy: `2026-07-28` modern stateless lifecycle
         // plus `2025-11-25` initialized sessions. Strict validation
@@ -462,8 +456,9 @@ async fn run_http(
         })
         .await?;
 
-    // Cancel and deterministically join the watcher on server shutdown.
+    shutdown.cancel();
     watcher.shutdown_and_join().await;
+    supervisor.await?;
 
     info!("Serial MCP Server (HTTP) stopped");
     Ok(())

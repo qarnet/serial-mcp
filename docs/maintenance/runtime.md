@@ -20,6 +20,13 @@ RX sessions with the shared budget and hub. Otherwise two stateless calls can
 lose access to the same pump, ring and cursor. Exercise this with
 `stateless_requests_share_session_ring_and_cursor`.
 
+Call `SerialHandlerBuilder::build_http_factory` once per HTTP server. Pass
+the factory to the HTTP service and keep the supervisor handle. Calling
+`build()` per request starts a new polling task each time. Cancel the server
+token and await the supervisor to stop polling and drain pending retries.
+`tests/http_reconnect.rs` checks task counts and Linux PTY recovery between
+clients.
+
 ### Wire behavior
 
 Follow the [version policy](../reference/mcp-version-compatibility-policy.md).
@@ -127,6 +134,22 @@ health, reconnect counters or logs. Obsolete `poll_interval_ms` disappears
 on the next durable rewrite.
 
 ## Serial I/O
+
+The handler passes its shared RX registry through `port_ops::close_with_rx`.
+Once the connection manager removes an ID, its teardown task must stop that
+ID's pump and return the ring budget before releasing the port reservation.
+Keep this cleanup in the task: the handler can be cancelled, and a close
+error still retires the ID.
+
+If `open` or `open_profile` cannot allocate a ring, roll back the registered
+port before returning the budget error. A late read or transaction must
+not recreate a ring for a closed ID. Each handler's TX worker retires its
+entry on close, even if another handler closed the connection.
+
+Capture reconnect settings before locking I/O. Under the I/O lock, recheck
+whether another retry succeeded before marking the connection as reconnecting.
+This keeps a cancelled waiter from blocking automatic recovery. Hold the lock
+through native setup so close cannot release the port while an open is in flight.
 
 See [RX and reading](../guides/rx-and-reading.md) and
 [protocol presets](../guides/protocols.md). `src/tools/io_ops.rs` uses
